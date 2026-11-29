@@ -20,11 +20,27 @@
 
 `--emit-map <文件>`：写出 `{id: state}`（缓存态 + 本次补查）。⛔ 不传就一个字节都不写，
 `crash-weekly.sh` 那个不带新参数的调用点行为逐字节不变。
+
+⛔ **HTTP 404 = 已过 Crashlytics 保留期，不是失败**（失效模式 F76，2026-11-29 查清）：
+Crashlytics 把最后事件超过 93 个 UTC 日历日的 issue 整条删掉，`crashlytics_get_issue` 回
+`HTTP Error: 404, Requested entity was not found.`（官方：崩溃数据保留 90 天后开始删除）。
+旧代码把它当瞬时失败、每条退避 40 秒重试，事实层又永久保留，失败条数和耗时只增不减。
+现在：404 不重试，在事实层记录里写 `state_gone`（含当时的 `latest_event`），下一轮跳过；
+⛔ `state` 保留原值（未知不当 CLOSED）。issue 又有新事件（L2 更新了 `latest_event`）就重新查。
+其余失败把回包前 300 字照抄到 stderr——11-17 那次瞬时失败没留原文，事后查不出原因。
 """
-import json, pathlib, subprocess, sys, re, time
+import datetime, json, os, pathlib, subprocess, sys, re, time
 
 APPS = {"ios": "1:465344775452:ios:610bc2f8ea0750fff466d9",
         "android": "1:465344775452:android:2c546b57b0176325f466d9"}
+# 退避间隔（秒）。环境变量只给夹具用（测失败分支不用真等 40 秒），生产不设
+DELAYS = tuple(int(x) for x in os.environ.get("FETCH_ISSUE_STATE_DELAYS", "0,10,30").split(","))
+# 2026-11-29 实测回包原文：「… had HTTP Error: 404, Requested entity was not found.」
+GONE = re.compile(r"HTTP Error: 404\b")
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class MCP:
@@ -54,10 +70,14 @@ class MCP:
                 return m
 
     def state(self, app_id, issue_id):
-        """⚠️ 带退避重试：这个 API **会瞬时报错**（2026-09-11 实测 24 条里 3 条失败，
+        """→ (state, None) | (None, "gone", 回包) | (None, "fail", 回包)
+
+        ⚠️ 带退避重试：这个 API **会瞬时报错**（2026-09-11 实测 24 条里 3 条失败，
         单独重试全部成功）。记忆 raw-mcp-call 记过「429 很常见，30s/60s 退避两轮即过」。
-        ⛔ 不重试的代价是静默少报——无 state 的记录按保守规则不计入「已修待验」。"""
-        for delay in (0, 10, 30):
+        ⛔ 不重试的代价是静默少报——无 state 的记录按保守规则不计入「已修待验」。
+        ⛔ 但 404 不重试：issue 已被 Crashlytics 按保留期删掉，重试只会白等 40 秒（F76）。"""
+        txt = ""
+        for delay in DELAYS:
             if delay:
                 time.sleep(delay)
             self.n += 1
@@ -67,8 +87,10 @@ class MCP:
             txt = json.dumps(self._recv(self.n), ensure_ascii=False)
             m = re.search(r"state:\s*\|?\s*\\n?\s*([A-Z]+)", txt) or re.search(r'"state"\s*:\s*"([A-Z]+)"', txt)
             if m:
-                return m.group(1)
-        return None
+                return m.group(1), None, ""
+            if GONE.search(txt):
+                return None, "gone", txt
+        return None, "fail", txt
 
     def close(self):
         self.p.terminate()
@@ -122,24 +144,41 @@ def main():
         return 0
     mcp = MCP(cmd)
     state_map = {}
-    ok = failed = 0
+    ok = failed = gone = 0
     failed_ids = []
     counts = {}
+
+    def note_fail(iid, raw):
+        nonlocal failed
+        failed += 1
+        failed_ids.append(iid[:8])
+        print(f"    ⚠️ {iid[:8]} 取不到 state，回包：{raw[:300]}", file=sys.stderr)
+
     for f in files:
         try:
             rec = json.loads(f.read_text())
         except Exception:
             failed += 1
             continue
-        st = mcp.state(APPS.get(rec.get("platform") or "android", APPS["android"]), rec.get("id") or f.stem)
+        iid = rec.get("id") or f.stem
+        mark = rec.get("state_gone") or {}
+        if mark and mark.get("latest_event") == rec.get("latest_event"):
+            gone += 1   # 上一轮已 404、之后没有新事件：不再调用
+            continue
+        st, why, raw = mcp.state(APPS.get(rec.get("platform") or "android", APPS["android"]), iid)
+        if why == "gone":
+            # ⛔ state 保留原值；只记「已过保留期」，带上当时的 latest_event，以后有新事件就重新查
+            rec["state_gone"] = {"at": now_utc(), "latest_event": rec.get("latest_event")}
+            f.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
+            gone += 1
+            continue
         if not st:
             # ⛔ 取不到就**保持原值**：把未知写成 CLOSED 会让 issue 从台账上凭空消失
-            failed += 1
-            failed_ids.append((rec.get("id") or f.stem)[:8])
+            note_fail(iid, raw)
             continue
         rec["state"] = st
-        rec["state_synced"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) \
-            .strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec["state_synced"] = now_utc()
+        rec.pop("state_gone", None)
         f.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
         state_map[rec.get("id") or f.stem] = st
         counts[st] = counts.get(st, 0) + 1
@@ -150,10 +189,12 @@ def main():
     for plat, iid in extra:
         if iid in state_map:
             continue
-        st = mcp.state(APPS[plat], iid)
+        st, why, raw = mcp.state(APPS[plat], iid)
+        if why == "gone":
+            gone += 1
+            continue
         if not st:
-            failed += 1
-            failed_ids.append(iid[:8])
+            note_fail(iid, raw)
             continue
         state_map[iid] = st
         counts[st] = counts.get(st, 0) + 1
@@ -165,7 +206,8 @@ def main():
     # ⚠️ 失败必须报出**是哪几条**：只给个数没法诊断，而「无 state → 不计入」是静默少报。
     tail = f" · ⚠️ 失败 {failed} 条（{', '.join(failed_ids)}）" if failed else ""
     extra_note = f" · 补查 {extra_ok} 条" if extra else ""
-    print(f"  issue 状态同步：{ok} 条（{summary}）{extra_note}{tail}", file=sys.stderr)
+    gone_note = f" · 已过保留期 {gone} 条（Crashlytics 删了，沿用缓存状态）" if gone else ""
+    print(f"  issue 状态同步：{ok} 条（{summary}）{extra_note}{gone_note}{tail}", file=sys.stderr)
     return 0
 
 

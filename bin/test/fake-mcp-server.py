@@ -8,6 +8,8 @@
   FAKE_MODE=empty    返回空列表（验「取不到就不落盘」）
   FAKE_MODE=garbage  返回不是列表的 YAML（验形状校验）
   FAKE_EVENT_IDS     逗号分隔的 eventId，默认 "e1,e2"
+  FAKE_ISSUES        crashlytics_get_issue 用：JSON {issueId: "OPEN"|"CLOSED"|"404"|"ERR"}，没列出的按 OPEN
+  FAKE_CALLS_LOG     每次 tools/call 追加一行「工具名 issueId」到这个文件（断言调用次数 / 有没有跳过）
 """
 import json
 import os
@@ -49,6 +51,27 @@ def main():
             continue
         elif method == "tools/call":
             STATE["calls"] += 1
+            params = msg.get("params") or {}
+            args = params.get("arguments") or {}
+            if os.environ.get("FAKE_CALLS_LOG"):
+                with open(os.environ["FAKE_CALLS_LOG"], "a") as f:
+                    f.write("%s %s\n" % (params.get("name"), args.get("issueId", "")))
+            if params.get("name") == "crashlytics_get_issue":
+                want = json.loads(os.environ.get("FAKE_ISSUES") or "{}").get(args.get("issueId"), "OPEN")
+                if want == "404":
+                    # 照抄 2026-11-29 实测回包
+                    text = ("Error: Request to https://firebasecrashlytics.googleapis.com/v1alpha/projects/465344775452/apps/"
+                            "%s/issues/%s had HTTP Error: 404, Requested entity was not found." % (args.get("appId"), args.get("issueId")))
+                    respond({"jsonrpc": "2.0", "id": msg.get("id"),
+                             "result": {"content": [{"type": "text", "text": text}], "isError": True}})
+                elif want == "ERR":
+                    respond({"jsonrpc": "2.0", "id": msg.get("id"),
+                             "result": {"content": [{"type": "text", "text": "Error: HTTP Error: 503, The service is currently unavailable."}],
+                                        "isError": True}})
+                else:
+                    respond({"jsonrpc": "2.0", "id": msg.get("id"),
+                             "result": {"content": [{"type": "text", "text": "id: |\n  %s\nstate: |\n  %s\n" % (args.get("issueId"), want)}]}})
+                continue
             fail_times = int(os.environ.get("FAKE_429_TIMES", "0") or 0)
             if STATE["calls"] <= fail_times:
                 respond({"jsonrpc": "2.0", "id": msg.get("id"),

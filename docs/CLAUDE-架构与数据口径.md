@@ -567,6 +567,7 @@ L0（每小时告警）、L1、L2 同一口径。接口类谓词有两种方言�
 写的是「唯一通路是 MCP `topIssues`，而它只返回 OPEN」——2026-09-11 起
 `bin/fetch-issue-states.py` 逐个调 `crashlytics_get_issue` 取 state，不受此限；
 2026-09-22 实测 12 个 id 全部取到，且取回了 `topIssues` 结构上给不出的第三态 **MUTED**。
+⚠️ 最后事件超过 93 个 UTC 日历日的 issue 已被 Crashlytics 删除，`get_issue` 回 404：记 `state_gone`、沿用缓存 state、下一轮跳过（F76）。
 
 - **三态 + 一个缺失态，⛔ 四者不得合并**：`OPEN` → 开启｜`CLOSED` → ✅已关闭｜
   `MUTED` → 🔕已静音｜取不到 → ？未取到；其他取值**原样透传**。

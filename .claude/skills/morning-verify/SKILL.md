@@ -25,4 +25,5 @@ bq/hermes 需先 `. $S/path.env; export PATH`。
    - `sqlite3 "file:$HOME/.hermes/cron/executions.db?immutable=1" "SELECT status,claimed_at FROM executions WHERE job_id='01c4ed7d509e' ORDER BY claimed_at DESC LIMIT 6;"` 应该每小时一条。
    - PostHog 一侧（2026-11-27 起；两边都取，每个平台 × 版本 × 天取设备多的一边（App 从 iOS 2.1.2 / Android 2.1.1 起改发 PostHog，没合入迁移的分支仍发 GA4））：`jq -r 'keys | join(" ")' $S/diag/coverage-posthog.json` 应包含今天的 UTC 日；`ok:false` 且日志里是「PostHog：…」时，先查 `local.env` 有没有 `CRASH_REPORT_POSTHOG_API_KEY`、PostHog 接口回了什么（日志里有 HTTP 码和 detail 原文）。
    - 命中记录看 `tail $S/diag/hits.jsonl`（`recheck:true` 是复判上一小时的行，`sent:true` 才是补报发出的）。日报卡片上出现「L0 … 没有运行 / 最近一次失败」那一行时，从这一项开始查。
-6. 失败排查入口：`ls -t $S/logs | head` + `$S/runs/<日期>/L{1,2}/latest/`。
+6. **issue 状态同步**（L1 / L2 日志里「issue 状态同步：…」那一行）：「已过保留期 N 条」是 Crashlytics 删掉了超过 93 天没事件的老 issue，N 慢慢增加是正常的，不是故障（F76）。「⚠️ 失败 N 条」才要查：日志紧挨着有每条的回包原文。
+7. 失败排查入口：`ls -t $S/logs | head` + `$S/runs/<日期>/L{1,2}/latest/`。
