@@ -152,28 +152,34 @@ _diag_store_locked() {
 #   GA4、PostHog 两边各自判缺、各自补（上线后 PostHog 一侧首次补满回看窗口，GA4 一侧不受影响、不重扫）。
 #   ⛔ 任一边失败都返回非零——不能把缺的历史当成基线 0，也不能拿一半的数据冒充全量。
 diag_daily_ensure() {
-  local day="$1" n="$2" max="$3" need bneed days i src cov
+  local day="$1" n="$2" max="$3" need days i src cov pass from to
   # 单日 = 两张 UTC 表；11-22 / 11-23 各约 4.3 GB，上限留到 25 GB（审查 G1：10 GB 只剩 16% 余量）
   diag_daily_fetch "$day" "$day" 25000000000 || return 1
   diag_daily_fetch_ph "$day" "$day" || return 1
   days="$(for ((i = n; i >= 1; i--)); do _diag_day_add "$day" "-$i"; done | jq -R . | jq -sc .)"
   for src in ga4 posthog; do
     if [ "$src" = ga4 ]; then cov="$DIAG_DAILY_COV"; else cov="$DIAG_DAILY_COV_PH"; fi
-    need="$(trap - ERR; diag_need_days "$( [ -s "$cov" ] && cat "$cov" || true )" "$days")" || return 1
-    # 心跳没取过的日也要补（上线前取的日、daily-beat.jsonl 丢了）：只看最近 DIAG_DAILY_BEAT_DAYS 天
-    bneed="$(trap - ERR; _diag_beat_need "$src" "$(jq -c --argjson k "$DIAG_DAILY_BEAT_DAYS" '.[-$k:]' <<<"$days")")" || return 1
-    # shellcheck disable=SC2086
-    need="$(printf '%s\n' $need $bneed | sort -u | tr '\n' ' ')"; need="${need# }"; need="${need% }"
-    [ -n "$need" ] || continue
-    # ⚠️ 下面按「最早缺的一天 ～ 最晚缺的一天」一条查询取：两头各缺一天时中间整段会一起重取，日志把实际区间写出来
-    # shellcheck disable=SC2086
-    echo "  技术诊断：本地日聚合（$([ "$src" = ga4 ] && echo GA4 || echo PostHog)）缺 $(printf '%s' "$need" | wc -w | tr -d ' ') 天 → 回填 $(printf '%s\n' $need | head -1) ～ $(printf '%s\n' $need | tail -1)"
-    # shellcheck disable=SC2086
-    if [ "$src" = ga4 ]; then
-      diag_daily_fetch "$(printf '%s\n' $need | head -1)" "$(printf '%s\n' $need | tail -1)" "$max" || return 1
-    else
-      diag_daily_fetch_ph "$(printf '%s\n' $need | head -1)" "$(printf '%s\n' $need | tail -1)" || return 1
-    fi
+    # 两种缺日分两步各取各的区间（审查 2026-12-02 #1）：先补覆盖记录里没取完整的日；
+    # 再补心跳没取过的日（上线前取的日、daily-beat.jsonl 丢了），只看最近 DIAG_DAILY_BEAT_DAYS 天。
+    # ⛔ 不合并成一条「最早 ～ 最晚」：一头缺覆盖、一头缺心跳时会把中间几十天整段重扫。
+    # 第一步取数时也会写心跳，所以心跳缺日在它之后再算，不会重复取。
+    for pass in cov beat; do
+      if [ "$pass" = cov ]; then
+        need="$(trap - ERR; diag_need_days "$( [ -s "$cov" ] && cat "$cov" || true )" "$days")" || return 1
+      else
+        need="$(trap - ERR; _diag_beat_need "$src" "$(jq -c --argjson k "$DIAG_DAILY_BEAT_DAYS" '.[-$k:]' <<<"$days")")" || return 1
+      fi
+      [ -n "$need" ] || continue
+      # 每一步内仍按「最早缺的一天 ～ 最晚缺的一天」一条查询取，日志写出实际区间
+      # shellcheck disable=SC2086
+      from="$(printf '%s\n' $need | head -1)"; to="$(printf '%s\n' $need | tail -1)"
+      echo "  技术诊断：本地日聚合（$([ "$src" = ga4 ] && echo GA4 || echo PostHog)）缺 $(printf '%s' "$need" | wc -w | tr -d ' ') 天$([ "$pass" = beat ] && echo 心跳 || true) → 回填 ${from} ～ ${to}"
+      if [ "$src" = ga4 ]; then
+        diag_daily_fetch "$from" "$to" "$max" || return 1
+      else
+        diag_daily_fetch_ph "$from" "$to" || return 1
+      fi
+    done
   done
 }
 

@@ -72,7 +72,35 @@ h_assert_eq "0	1" "$(tail -1 "$T/out")	$(grep -c '"t0"' "$T/ph.bodies" | tr -d '
 rm -f "$DIAG_DAILY_BEAT"; H_ERR_HIT=0; : > "$T/ph.bodies"
 h_run _like_l1 > "$T/out" 2>"$T/err" || true
 h_assert_eq "0	0" "$(tail -1 "$T/out")	${H_ERR_HIT}" "返回 0，ERR trap 未触发"
-h_assert_contains "$(cat "$T/out")" "缺 7 天 → 回填 2026-11-16 ～ 2026-11-22" "coverage 完整但没有心跳行 → 前 7 天补取，日志写出实际区间"
+h_assert_contains "$(cat "$T/out")" "缺 7 天心跳 → 回填 2026-11-16 ～ 2026-11-22" "coverage 完整但没有心跳行 → 前 7 天补取，日志写出实际区间"
 h_assert_eq "8 8" "$(jq -s '[.[] | select(.src == "ga4")] | length' "$DIAG_DAILY_BEAT") $(jq -s '[.[] | select(.src == "posthog")] | length' "$DIAG_DAILY_BEAT")" "补完两边各 8 天"
+
+echo "── 周报的调用形态（传 D-1、回看 34 天）：心跳只补最近 13 天；覆盖缺日与心跳缺日各取各的区间 ──"
+# GA4 桩：要哪些表就说哪些表在（周报回看到 10 月），查询回空
+bqq() { if [ "$1" = csv ]; then echo "table_id"; printf '%s\n' "$2" | grep -o "events_[0-9]\{8\}" | sort -u; else echo '[]'; fi; }
+_like_l2() { local _drc=0; diag_daily_ensure 2026-11-23 34 1000 || _drc=$?; echo "$_drc"; }
+H_ERR_HIT=0
+h_run _like_l2 > "$T/out" 2>"$T/err" || true
+h_assert_eq "0	0" "$(tail -1 "$T/out")	${H_ERR_HIT}" "首跑：返回 0，ERR trap 未触发"
+h_assert_eq "35" "$(jq length "$DIAG_DAILY_COV")" "覆盖记满当日 + 前 34 天"
+# 覆盖都完整、心跳文件丢了：只补 D-1 之前的 13 天（周报判 D-7 ～ D-1，基线最早到 D-14），⛔ 不跟着 34 天回看走
+# 变异：DIAG_DAILY_BEAT_DAYS 改回 14 → 区间多出 11-09，变红
+rm -f "$DIAG_DAILY_BEAT"; H_ERR_HIT=0
+h_run _like_l2 > "$T/out" 2>"$T/err" || true
+h_assert_contains "$(cat "$T/out")" "（GA4）缺 13 天心跳 → 回填 2026-11-10 ～ 2026-11-22" "心跳只补 11-10 ～ 11-22（13 天）"
+h_assert_eq "2026-11-10 14" "$(jq -sr '[.[] | select(.src == "ga4") | .d] | "\(.[0]) \(length)"' "$DIAG_DAILY_BEAT")" "心跳从 11-10 起共 14 天（13 天 + 当日）"
+# 一头缺覆盖（10-25）、一头缺心跳（11-20）：分两次各取各的，⛔ 不把 10-25 ～ 11-20 整段重扫
+# 变异：把两步合并成一条「最早 ～ 最晚」→ 日志出现「回填 2026-10-25 ～ 2026-11-20」，变红
+jq -c 'del(.["2026-10-25"])' "$DIAG_DAILY_COV" > "$T/c" && mv "$T/c" "$DIAG_DAILY_COV"
+jq -c 'select((.src == "ga4" and .d == "2026-11-20") | not)' "$DIAG_DAILY_BEAT" > "$T/b" && mv "$T/b" "$DIAG_DAILY_BEAT"
+H_ERR_HIT=0
+h_run _like_l2 > "$T/out" 2>"$T/err" || true
+h_assert_eq "0	0" "$(tail -1 "$T/out")	${H_ERR_HIT}" "返回 0，ERR trap 未触发"
+h_assert_contains "$(cat "$T/out")" "（GA4）缺 1 天 → 回填 2026-10-25 ～ 2026-10-25" "覆盖缺的那天单独取"
+h_assert_contains "$(cat "$T/out")" "（GA4）缺 1 天心跳 → 回填 2026-11-20 ～ 2026-11-20" "心跳缺的那天单独取"
+h_assert_eq "absent" "$(grep -q '2026-10-25 ～ 2026-11-20' "$T/out" && echo present || echo absent)" "⛔ 没有把中间整段一起重取"
+H_ERR_HIT=0
+h_run _like_l2 > "$T/out" 2>"$T/err" || true
+h_assert_eq "absent" "$(grep -q '回填' "$T/out" && echo present || echo absent)" "再跑一次：GA4 与 PostHog 都不再回填"
 
 h_summary
