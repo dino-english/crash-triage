@@ -1,6 +1,6 @@
 ---
 name: crash-report-debug
-description: crash-triage 流水线的调试与验证流程（DRY_RUN / NO_DELIVER / 等价性测试），不真投递地验证卡片、索引页、manifest 与产物。用于：改完脚本想看效果、只验索引页或投递清单不发群、验证降级路径、等价性回归；或当用户提到 DRY_RUN、NO_DELIVER、不投递、验卡片、验索引页、跑批测试、等价性验收 时。
+description: crash-triage 流水线的调试与验证流程（DRY_RUN / NO_DELIVER / 等价性测试），不真投递地验证卡片、索引页、manifest 与产物。用于：改完脚本想看效果、只验索引页或投递清单不发群、验证降级路径、等价性回归；或当用户提到 DRY_RUN、NO_DELIVER、不投递、验卡片、验索引页、跑批测试、等价性验收、影子跑、整跑、用生产数据验证、在日报机上测 时。
 ---
 
 # crash-report-debug
