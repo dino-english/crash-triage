@@ -61,4 +61,18 @@ h_assert_eq "0	0" "${out}	${H_ERR_HIT}" "返回 0，ERR trap 未触发"
 h_assert_eq "8" "$(jq 'length' "$DIAG_DAILY_COV_PH")" "PostHog 覆盖记满当日 + 前 7 天"
 h_assert_eq "2" "$(grep -c '"t0"' "$T/ph.bodies" | tr -d ' ')" "PostHog 只发 2 次（当日 1 次 + 回看窗口一次补齐）"
 
+echo "── 心跳（change crash-diag-day-gaps-heartbeat）：取过的日都有心跳行；没有心跳行的日自动补取 ──"
+h_assert_eq "8 8" "$(jq -s '[.[] | select(.src == "ga4")] | length' "$DIAG_DAILY_BEAT") $(jq -s '[.[] | select(.src == "posthog")] | length' "$DIAG_DAILY_BEAT")" \
+  "daily-beat.jsonl：两边各 8 天一行（查询回空也写 0 = 取过）"
+H_ERR_HIT=0; : > "$T/ph.bodies"
+h_run _like_l1 > "$T/out" 2>"$T/err" || true
+h_assert_eq "0	1" "$(tail -1 "$T/out")	$(grep -c '"t0"' "$T/ph.bodies" | tr -d ' ')" "再跑一次：只重取当日，⛔ 不重复回填（心跳都在）"
+# 上线前取的日 / 心跳文件丢了：coverage 说取完整了，但没有心跳行 → 要补，否则断数基线凑不齐、永远不报
+# 变异：diag_daily_ensure 里去掉 bneed → 这里变红（不回填，心跳只剩当日一行）
+rm -f "$DIAG_DAILY_BEAT"; H_ERR_HIT=0; : > "$T/ph.bodies"
+h_run _like_l1 > "$T/out" 2>"$T/err" || true
+h_assert_eq "0	0" "$(tail -1 "$T/out")	${H_ERR_HIT}" "返回 0，ERR trap 未触发"
+h_assert_contains "$(cat "$T/out")" "缺 7 天 → 回填 2026-11-16 ～ 2026-11-22" "coverage 完整但没有心跳行 → 前 7 天补取，日志写出实际区间"
+h_assert_eq "8 8" "$(jq -s '[.[] | select(.src == "ga4")] | length' "$DIAG_DAILY_BEAT") $(jq -s '[.[] | select(.src == "posthog")] | length' "$DIAG_DAILY_BEAT")" "补完两边各 8 天"
+
 h_summary

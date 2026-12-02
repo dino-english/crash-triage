@@ -11,8 +11,10 @@
 #  （复判新命中的签名另发一张「复判补报」卡）→ 写去重状态。
 #
 # 运行数据只在 $STATE/diag/（spec：L0 ⛔ 不碰 L1 / L2 的文档、索引页、台账与基准文件）：
-#   hourly.jsonl    小时聚合（diag-hourly.sql 的行，保留 DIAG_KEEP_DAYS 天）
-#   coverage.json   GA4 一侧：各 UTC 日取自哪张表、何时取的（判定「历史是否完整」，见 core diag_need_dates）
+#   hourly.jsonl    小时聚合（diag-hourly.sql 的报错行：签名 × 平台 × 版本，保留 DIAG_KEEP_DAYS 天）
+#   beat.jsonl      心跳行 {h, src, events}：该来源该小时全部接口结果事件数（成功 + 失败），只供断数判定；
+#                   同一次查询取回、同样的 upsert 与保留期。单独一个文件：旧版本代码不认识这种行，回退后不受影响
+#   coverage.json   GA4 一侧：各 UTC 日取自哪张表、何时取的、带不带心跳行（判定「历史是否完整」，见 core diag_need_dates）
 #   coverage-posthog.json  PostHog 一侧：各 UTC 日何时取的（src 记 "posthog"，按 intraday 同一规则判完整）
 #   alerted.json    去重状态 {签名: {sent, first, last}}
 #   hits.jsonl      每次激增 / 数据缺失的记录（首周观察项 2026-12-04 汇总用）
@@ -48,6 +50,7 @@ LOG="$STATE/logs/diag-$TS.log"
 AUDIT_FILE="$STATE/audit/diag-$RUN_ID.events.jsonl"
 SQL_DIR="${SQL_DIR:-$ROOT/bin/sql}"
 HOURLY="$DIAG_DIR/hourly.jsonl"
+BEAT="$DIAG_DIR/beat.jsonl"
 COVERAGE="$DIAG_DIR/coverage.json"
 COVERAGE_PH="$DIAG_DIR/coverage-posthog.json"
 DIAG_STATE_FILE="$DIAG_DIR/alerted.json"   # ⛔ 不能叫 ALERTED：common.sh 的 ALERTED=0 是告警去重标志，会把路径盖成「0」
@@ -94,7 +97,7 @@ trap 'on_err' ERR
 bq_init
 _lock_mine=0
 # ⛔ 完成哨兵：bash 3.2 下 set -u 失败进 EXIT trap 时 $? 已是 0（CLAUDE.md），只能靠哨兵判成败
-trap 'rm -f "$BQ_SQLTMP" "$DIAG_DIR/.rows.$$.json" "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json" "$DIAG_DIR/.ph.$$.json.r" "$HOURLY.tmp.$$" "$COVERAGE.tmp.$$" "$COVERAGE_PH.tmp.$$" "$DIAG_STATE_FILE.tmp.$$"; [ "$_lock_mine" = 1 ] && rm -rf "$LOCK"; [ "${RUN_COMPLETED:-0}" = 1 ] || exit 1' EXIT
+trap 'rm -f "$BQ_SQLTMP" "$DIAG_DIR/.rows.$$.json" "$DIAG_DIR/.rows.$$.json.b" "$DIAG_DIR/.rows.$$.json.b.r" "$DIAG_DIR/.ph.$$.json.b" "$BEAT.tmp.$$" "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json" "$DIAG_DIR/.ph.$$.json.r" "$HOURLY.tmp.$$" "$COVERAGE.tmp.$$" "$COVERAGE_PH.tmp.$$" "$DIAG_STATE_FILE.tmp.$$"; [ "$_lock_mine" = 1 ] && rm -rf "$LOCK"; [ "${RUN_COMPLETED:-0}" = 1 ] || exit 1' EXIT
 audit run.start "" "$(jq -cn --arg to "${DIAG_TO:+set}" '{to:$to}')"
 
 # ── 并发锁：上一轮还在跑（bq 慢）就让位，下一小时整天重取会补上 ──────────
@@ -132,6 +135,10 @@ P_DAY="$(utc_day "$P_EPOCH")"
 echo "  判定小时 ${HOUR}:00 MYT（UTC 日 ${H_DAY}）· 阈值 ≥${DIAG_MIN} 台且 ≥${DIAG_MULT}× · 投递目标 ${DIAG_TO:-未设置}"
 
 # ── 取数：按 UTC 日整天重取，upsert 进本地聚合 ─────────────────
+# 查询结果里 code = '__beat__' 的是心跳行（diag-hourly.sql / .hogql）：取数后立刻分开，报错行进 hourly.jsonl，
+# 心跳行改成 {h, src, events} 进 beat.jsonl，同一套 upsert 与保留期。⛔ 心跳行不进签名判定。
+_JQ_SIG='[ .[] | select(.code != "__beat__") | . + {src: $src} ]'
+_JQ_BEAT='[ .[] | select(.code == "__beat__") | {h, src: $src, events} ]'
 # $1=计费上限 $2..=UTC 日期 YYYYMMDD
 fetch_days() {
   local max="$1"; shift
@@ -156,11 +163,14 @@ fetch_days() {
   # ⚠️ 行数据走文件（--slurpfile），不作 --argjson 参数：回填 7 天上千行，作参数会撞 ARG_MAX
   local rowsf="$DIAG_DIR/.rows.$$.json"
   printf '%s' "${rows:-[]}" | jq -c '[ .[] | .devices |= tonumber | .users |= tonumber | .events |= tonumber ]' \
-    | jq -c 'map(. + {src: "ga4"})' > "$rowsf" || fail "小时聚合结果不是合法 JSON"
-  upsert_hourly ga4 "$rowsf" "$@"
+    > "$rowsf.b" || fail "小时聚合结果不是合法 JSON"
+  jq -c --arg src ga4 "$_JQ_SIG" "$rowsf.b" > "$rowsf" || fail "小时聚合结果不是合法 JSON"
+  jq -c --arg src ga4 "$_JQ_BEAT" "$rowsf.b" > "$rowsf.b.r" && mv "$rowsf.b.r" "$rowsf.b" || fail "小时聚合结果不是合法 JSON"
+  upsert_hourly "$HOURLY" ga4 "$rowsf" "$@"
+  upsert_hourly "$BEAT" ga4 "$rowsf.b" "$@"
   write_coverage "$COVERAGE" "$srcs"
   local nrows; nrows="$(jq length "$rowsf")"
-  rm -f "$rowsf"
+  rm -f "$rowsf" "$rowsf.b"
   audit fetch "取数" "$(jq -cn --arg s "$sufs" --argjson n "$nrows" '{suffixes:$s,rows:$n}')"
   echo "  写入 ${nrows} 行（GA4）"
 }
@@ -172,41 +182,48 @@ fetch_days_ph() {
   jq -n --arg a "$(date -u -j -f '%Y%m%d %H%M%S' "$lo 000000" '+%Y-%m-%d %H:%M:%S')" \
         --arg b "$(date -u -j -v+1d -f '%Y%m%d %H%M%S' "$hi 000000" '+%Y-%m-%d %H:%M:%S')" '{t0: $a, t1: $b}' > "$v"
   ph_query diag-hourly.hogql "$v" "$f" || fail "取 PostHog 小时聚合失败（UTC ${lo} ～ ${hi}）"
-  jq -c 'map(. + {src: "posthog"})' < "$f" > "$f.r" && mv "$f.r" "$f" || fail "PostHog 小时聚合结果不是合法 JSON"
+  jq -c --arg src posthog "$_JQ_BEAT" < "$f" > "$f.b" || fail "PostHog 小时聚合结果不是合法 JSON"
+  jq -c --arg src posthog "$_JQ_SIG" < "$f" > "$f.r" && mv "$f.r" "$f" || fail "PostHog 小时聚合结果不是合法 JSON"
   for d in "$@"; do srcs="$(jq -c --arg d "$d" '.[$d] = "posthog"' <<<"$srcs")"; done
-  upsert_hourly posthog "$f" "$@"
+  upsert_hourly "$HOURLY" posthog "$f" "$@"
+  upsert_hourly "$BEAT" posthog "$f.b" "$@"
   write_coverage "$COVERAGE_PH" "$srcs"
   local nrows; nrows="$(jq length "$f")"
-  rm -f "$v" "$f"
+  rm -f "$v" "$f" "$f.b"
   audit fetch "取数" "$(jq -cn --arg s "posthog ${lo}-${hi}" --argjson n "$nrows" '{suffixes:$s,rows:$n}')"
   echo "  写入 ${nrows} 行（PostHog，UTC ${lo} ～ ${hi}）"
 }
 
-# upsert_hourly <ga4|posthog> <行文件> <UTC 日…>：该来源在这些 UTC 日对应的 MYT 小时整段替换
+# upsert_hourly <本地文件（hourly.jsonl / beat.jsonl）> <ga4|posthog> <行文件> <UTC 日…>：该来源在这些 UTC 日对应的 MYT 小时整段替换
 #（UTC D 日 = MYT D 08 时 ～ D+1 07 时）；⛔ 只换同一来源的行，另一来源原样保留；超过保留期的丢掉。
 # 新行里不在这些 UTC 日的（PostHog 按最早～最晚整段查，中间可能夹着不用补的日）丢掉，不覆盖已有的。
 # 保留期按**判定小时**往回算，不按真实当前时间：回放旧小时（CRASH_REPORT_DIAG_HOUR）时基线不被删掉
 upsert_hourly() {
-  local src="$1" rowsf="$2"; shift 2
+  local dst="$1" src="$2" rowsf="$3"; shift 3
   local keep_from; keep_from="$(TZ=Asia/Kuala_Lumpur date -r $((H_EPOCH - DIAG_KEEP_DAYS * 86400)) '+%Y-%m-%d %H')"
-  local tmp="$HOURLY.tmp.$$"
-  { [ -s "$HOURLY" ] && cat "$HOURLY"; true; } | jq -c --argjson days "$(printf '%s\n' "$@" | jq -R . | jq -sc .)" \
+  local tmp="$dst.tmp.$$"
+  { [ -s "$dst" ] && cat "$dst"; true; } | jq -c --argjson days "$(printf '%s\n' "$@" | jq -R . | jq -sc .)" \
       --slurpfile new "$rowsf" --arg keep "$keep_from" --arg src "$src" -s '
     def utcday: (.h + ":00" | strptime("%Y-%m-%d %H:%M") | mktime - 8 * 3600 | strftime("%Y%m%d"));
     def listed: (utcday as $u | $days | index($u)) != null;
     ([ .[] | select(((.src // "ga4") != $src) or (listed | not)) ] + [ $new[0][] | select(listed) ])
     | map(select(.h >= $keep)) | sort_by(.h) | .[]' > "$tmp" || fail "写本地小时聚合失败"
-  mv "$tmp" "$HOURLY"
+  mv "$tmp" "$dst"
 }
 
-# write_coverage <覆盖文件> <{UTC 日: src}>：记下这些日取自哪里、何时取的
+# write_coverage <覆盖文件> <{UTC 日: src}>：记下这些日取自哪里、何时取的；beat:1 = 这次取数带心跳行
+#（没有这个标记的是加心跳行之前取的，core diag_need_dates 当作没取过 → 首次运行自动重取前 7 天）
 write_coverage() {
   local fetched_at; fetched_at="$(date +%s)"
   jq -c --argjson s "$2" --argjson at "$fetched_at" \
-     'reduce ($s | to_entries[]) as $e (.; .[$e.key] = {src: $e.value, at: $at})' \
+     'reduce ($s | to_entries[]) as $e (.; .[$e.key] = {src: $e.value, at: $at, beat: 1})' \
      <<<"$( [ -s "$1" ] && cat "$1" || echo '{}' )" > "$1.tmp.$$" || fail "写 $(basename "$1") 失败"
   mv "$1.tmp.$$" "$1"
 }
+
+# beat.jsonl 丢了或是空的、覆盖记录却还带 beat 标记（换机 / 手工清理只带走一部分文件）：⛔ 不能信那些标记，
+# 否则基线里没有心跳、断数一律不报，也没有任何提示（审查 2026-12-02 #1）。要在第一次取数之前看——取数会把当天的心跳写进去。
+_beat_lost=0; [ -s "$BEAT" ] || _beat_lost=1
 
 step "取当前小时所在 UTC 日"
 fetch_days "$DIAG_MAX_BYTES_ONE" "$H_DAY"
@@ -223,8 +240,14 @@ step "基线完整性"
 # 前 7 天同一小时分别落在哪个 UTC 日（MYT 与 UTC 差整 8 小时，同一小时的 UTC 日就是往前推 k 天）；
 # 复判的小时也要 7 天基线：它跨 UTC 日时多出一天，⛔ 漏了会把那天当基线 0、把复判判松
 _need_days="$(for k in 1 2 3 4 5 6 7; do utc_day $((H_EPOCH - k * 86400)); utc_day $((P_EPOCH - k * 86400)); done | sort -u | jq -R . | jq -sc .)"
-_missing="$(diag_need_dates "$( [ -s "$COVERAGE" ] && cat "$COVERAGE" || true )" "$_need_days")"
-_missing_ph="$(diag_need_dates "$( [ -s "$COVERAGE_PH" ] && cat "$COVERAGE_PH" || true )" "$_need_days")"
+# cov_for_need <覆盖文件>：给 diag_need_dates 看的覆盖记录；心跳文件开跑时就没有 → 去掉 beat 标记，这些日全部重取
+cov_for_need() {
+  [ -s "$1" ] || return 0
+  if [ "$_beat_lost" = 1 ]; then jq -c 'map_values(del(.beat))' "$1"; else cat "$1"; fi
+}
+[ "$_beat_lost" = 0 ] || echo "  心跳文件 beat.jsonl 不存在或为空 → 前 7 天按没取过处理"
+_missing="$(cov_for_need "$COVERAGE")"; _missing="$(diag_need_dates "$_missing" "$_need_days")"
+_missing_ph="$(cov_for_need "$COVERAGE_PH")"; _missing_ph="$(diag_need_dates "$_missing_ph" "$_need_days")"
 if [ -n "$_missing" ]; then
   echo "  本地基线（GA4）缺 UTC 日：${_missing} → 回填（⛔ 不当作基线为 0）"
   # shellcheck disable=SC2086
@@ -243,21 +266,24 @@ else
 fi
 
 step "判定"
-# win_raw <小时>：该小时、前一小时与前 7 天同小时的本地行，两边原样（断数判定用）；经 diag_pick 二选一后用于激增判定
-win_raw() {
+# win_rows <小时> <本地文件>：该小时、前一小时与前 7 天同小时的本地行，两边原样。
+#   hourly.jsonl = 报错行，经 diag_pick 二选一后用于激增判定；beat.jsonl = 心跳行，断数判定用
+win_rows() {
+  [ -s "$2" ] || { echo '[]'; return 0; }
   jq -c --arg h "$1" -s '
     def ep: (. + ":00" | strptime("%Y-%m-%d %H:%M") | mktime);
     ($h | ep) as $t
     | [ .[] | (.h | ep) as $x
-            | select(($t - $x) >= 0 and ($t - $x) <= 7 * 86400 and ((($t - $x) % 86400 == 0) or ($t - $x) == 3600)) ]' "$HOURLY"
+            | select(($t - $x) >= 0 and ($t - $x) <= 7 * 86400 and ((($t - $x) % 86400 == 0) or ($t - $x) == 3600)) ]' "$2"
 }
-_win_raw="$(win_raw "$HOUR")"
-_win="$(diag_pick h <<<"$_win_raw")"
+_win="$(win_rows "$HOUR" "$HOURLY" | diag_pick h)"
 _cur="$(jq -c --arg h "$HOUR" '[ .[] | select(.h == $h) ]' <<<"$_win")"
 _ev="$(diag_evaluate "$_cur" "$_win" "$HOUR" "$DIAG_MIN" "$DIAG_MULT")"
 # 「数据缺失」按来源各判各的（design 决策 8，core diag_missing）：⛔ 两边合起来判，GA4 导出中断会被 PostHog 的行盖住；
 # 判据要求前 7 天同小时**每天**都有行——量小的一边（刚放量的 PostHog、用户迁走后的 GA4）夜里两小时为 0 是常态，不能报。
-_miss_src="$(diag_missing "$_win_raw" "$HOUR")"
+# ⛔ 只看心跳行（全部接口结果事件），不看报错行：报错行为 0 可能只是这两小时没人报错（2026-12-02 11 点误报：
+#    GA4 当时每小时约 80 条接口结果事件、报错 0 条，被判成断数；change crash-diag-missing-heartbeat）。
+_miss_src="$(diag_missing "$(win_rows "$HOUR" "$BEAT")" "$HOUR")"
 _miss=ok; _miss_label=""
 if [ -n "$_miss_src" ]; then
   _miss=missing
@@ -270,7 +296,7 @@ jq -c --arg h "$HOUR" --arg run "$RUN_ID" --argjson half "$((DIAG_MIN / 2))" \
    '.[] | select(.devices >= $half) | {run:$run, h:$h, sig, devices, baseline, verdict}' <<<"$_ev" >> "$DIAG_DIR/evals.jsonl"
 # 复判上一小时：同一套判定与去重。⚠️ 先于本小时做 plan——同一签名两小时都激增时，本小时的 first 才能沿用上一小时；
 # 两小时都待发的签名只进本小时那张卡（卡上写「从 上一小时 起持续」），复判卡只收上一小时独有的。
-_pwin="$(win_raw "$P_HOUR" | diag_pick h)"
+_pwin="$(win_rows "$P_HOUR" "$HOURLY" | diag_pick h)"
 _pev="$(diag_evaluate "$(jq -c --arg h "$P_HOUR" '[ .[] | select(.h == $h) ]' <<<"$_pwin")" "$_pwin" "$P_HOUR" "$DIAG_MIN" "$DIAG_MULT")"
 jq -c --arg h "$P_HOUR" --arg run "$RUN_ID" --argjson half "$((DIAG_MIN / 2))" \
    '.[] | select(.devices >= $half) | {run:$run, h:$h, sig, devices, baseline, verdict, recheck:true}' <<<"$_pev" >> "$DIAG_DIR/evals.jsonl"

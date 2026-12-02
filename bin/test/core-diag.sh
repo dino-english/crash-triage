@@ -144,10 +144,12 @@ assert_eq "1" "$(diag_card '[]' "2026-11-23 18" GA4 10 4 | jq -r '[.. | .content
 assert_eq "1" "$(diag_card '[]' "2026-11-23 18" PostHog 10 4 | jq -r '[.. | .content? // empty] | join(" ")' | grep -c 'PostHog 一侧没有')" "写明是哪个来源断数（另一边可能照常有数据）"
 
 # ── diag_need_dates ──（20261125 的次日 00:05 UTC = 1795651500）
-_d_cov='{"20261124":{"src":"daily","at":1},"20261125":{"src":"intraday","at":1795651500},"20261126":{"src":"intraday","at":1795651499}}'
+_d_cov='{"20261124":{"src":"daily","at":1,"beat":1},"20261125":{"src":"intraday","at":1795651500,"beat":1},"20261126":{"src":"intraday","at":1795651499,"beat":1}}'
 assert_eq "20261126 20261127" "$(diag_need_dates "$_d_cov" '["20261124","20261125","20261126","20261127"]')" \
   "日表 → 完整；intraday 在次日 00:05 UTC 及之后取的 → 完整；之前取的 / 没取过 → 要取"
 assert_eq "20261124" "$(diag_need_dates '' '["20261124"]')" "coverage 为空（首次运行）→ 全部要取"
+assert_eq "20261124" "$(diag_need_dates '{"20261124":{"src":"daily","at":1}}' '["20261124"]')" \
+  "没有 beat 标记（加心跳行之前取的）→ 要取（否则断数基线缺这一天，7 天内断数不报）"
 
 # ── diag_evaluate_days / diag_daily_table ──（日级阈值 50 台 / 3 倍，tasks 1.3）
 # 历史：前 7 天 409 每天 iOS 2.1.1 30 台 + Android 2.1.0 20 台（签名级 50）；flow 每天 100 台

@@ -6,6 +6,7 @@
 #
 # 小时聚合行（diag-hourly.sql 的输出、本地 hourly.jsonl 的一行）：
 #   {h:"YYYY-MM-DD HH"(MYT), plat, ver, target, code, devices, users, events}
+# 心跳行另存 beat.jsonl：{h, src, events}（该来源该小时全部接口结果事件数），只给 diag_missing 用。
 # 签名 = target × code；判定在签名级做：同签名各平台 × 版本的设备数相加
 #（一台设备只属于一个平台；同一小时内升级版本的设备会被数两次，量级可忽略）。
 #
@@ -161,8 +162,9 @@ diag_pick() {
     | [ $rows[] | select(.src == $win[bucket]) ]'
 }
 
-# diag_day_gaps <MYT 日 JSON 数组 ["YYYY-MM-DD",…]>，stdin = 日聚合行 JSON 数组（**未经 diag_pick**，带 src）
+# diag_day_gaps <MYT 日 JSON 数组 ["YYYY-MM-DD",…]>，stdin = 行 JSON 数组（带 src、d；一行 = 该来源该日有数据）
 # → 「来源@日」（空格分隔，空串 = 没有断数）：该来源这一天 0 行，而前 7 天每天都有行。
+#   调用方传**心跳行**（当天全部 app_diagnostic 事件数 > 0 的那些日），⛔ 不传报错行：没人报错不等于数据没来（F77）。
 #   某天 0 行也会被记成「取过」（PostHog 摄入中断时接口照样回 200 + 空结果），两个来源合在一起看，
 #   一边的 0 会被另一边的行盖住、谁都发现不了（审查 #4）。稀疏的来源（新版本刚放量）前 7 天凑不齐，不会误报。
 diag_day_gaps() {
@@ -185,8 +187,9 @@ diag_pick_suffix() {
   return 0
 }
 
-# diag_missing <历史行 JSON 数组（含当前小时，**未经 diag_pick**，带 src）> <小时> → 断数的来源（空格分隔，如 "ga4"；空串 = 正常）
+# diag_missing <心跳行 JSON 数组（含当前小时，带 src；一行 = 该来源该小时有接口结果事件）> <小时> → 断数的来源（空格分隔，如 "ga4"；空串 = 正常）
 #   按来源分别判（design 决策 8）：该来源本小时与上一小时都没有任何行，而前 7 天同一小时**每天**都有行 → 断数。
+#   ⛔ 传心跳行，不传报错行：报错行为 0 只说明没人报错，不说明数据没来（change crash-diag-missing-heartbeat）。
 #   ⛔ 不能两边合起来判：GA4 导出中断会被 PostHog 的行盖住（11-27 双向测试）。
 #   「每天都有」而不是「任一天有」：来源的量一小（新版本刚放量的 PostHog、用户迁走后的 GA4），
 #   夜里连续两小时为 0 是常态，「任一天有」会天天误报（审查 #3）；量大的来源每小时都有，照样抓得到中断。
@@ -279,7 +282,8 @@ diag_card() {
 }
 
 # diag_need_dates <coverage.json 内容> <UTC 日期 JSON 数组 ["YYYYMMDD",…]> → 还要取的日期（空格分隔）
-#   coverage.json = {<YYYYMMDD>: {src:"daily"|"intraday", at:<取数 epoch 秒>}}
+#   coverage.json = {<YYYYMMDD>: {src:"daily"|"intraday", at:<取数 epoch 秒>, beat:1}}
+#   beat:1 = 那次取数带心跳行；没有这个标记（加心跳行之前取的）→ 要取，否则断数判定的基线里缺这一天。
 #   取自日表 → 完整；取自 intraday 且取数时刻 ≥ 次日 UTC 00:05 → 视为完整（晚到事件只差几分钟，
 #   design 决策 4）；否则（没取过 / 取的时候那天还没过完）→ 要取。
 diag_need_dates() {
@@ -288,6 +292,7 @@ diag_need_dates() {
   jq -rn --argjson c "$c" --argjson ds "$2" '
     [ $ds[] | . as $d | ($c[$d] // null) as $e
       | select($e == null
+               or ($e.beat // 0) != 1
                or (($e.src // "") != "daily"
                    and ($e.at // 0) < (($d | strptime("%Y%m%d") | mktime) + 86400 + 300))) ]
     | join(" ")'

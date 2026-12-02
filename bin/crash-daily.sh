@@ -1611,10 +1611,10 @@ DIAG_OK=0; DIAG_EV='[]'; DIAG_SPIKES='[]'
 DIAG_ROWS_FILE="$TMP/diag-rows.json"
 _drc=0
 diag_daily_ensure "$DIAG_DAY" 7 60000000000 || _drc=$?   # 7 天回填最多 8 张表 × ~4.3 GB
-# 某个来源当天 0 行、而前 7 天每天都有 = 断数（PostHog 摄入中断时接口照样回 200 + 空结果），⛔ 不冒充「无报错」（design 决策 8）
+# 某个来源当天 0 条诊断事件（心跳，daily-beat.jsonl）、而前 7 天每天都有 = 断数（PostHog 摄入中断时接口照样回 200 + 空结果），⛔ 不冒充「无报错」（design 决策 8）
 if [ "$_drc" -eq 0 ]; then
   _dgap="$(trap - ERR; diag_daily_gaps "$DIAG_DAY" "$DIAG_DAY")" || _drc=$?
-  if [ -n "${_dgap:-}" ]; then echo "  ⚠️ 技术诊断：疑似断数（某来源当天 0 行而前 7 天每天都有）：${_dgap}"; _drc=3; fi
+  if [ -n "${_dgap:-}" ]; then echo "  ⚠️ 技术诊断：疑似断数（某来源当天 0 条诊断事件而前 7 天每天都有）：${_dgap}"; _drc=3; fi
 fi
 # 本节版本集 = 日报其他按版本分列的表同一份列集合（最新 N 版 ∪ 性能可得版 ∪ 主力补充列，IOS_COLS / AND_COLS）。
 # ⚠️ 只用最新 N 版时，iOS 最新两版常是内部包（11-26：2.2.0 只有 4 个会话；2.1.2 那时只查 GA4，诊断为 0——它改发 PostHog 了），

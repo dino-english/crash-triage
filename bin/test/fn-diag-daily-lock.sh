@@ -98,16 +98,35 @@ h_assert_eq "posthog" "$(jq -r .src "$DIAG_DAILY_FILE" | sort -u | tr '\n' ' ' |
 h_run _like_caller "$T/empty.json" bogus > "$T/out" 2>"$T/err" || true
 h_assert_eq "1	0" "$(cat "$T/out")	${H_ERR_HIT}" "未知数据源：返回 1，ERR 未触发"
 
-echo "── 5. 断数检测 diag_daily_gaps：某来源当天 0 行而前 7 天每天都有 → 报出来 ──"
-: > "$DIAG_DAILY_FILE"
+echo "── 4b. 心跳行（kind=__beat__）另存 daily-beat.jsonl：区间内每天一行、没回的天写 0，⛔ 不进 daily.jsonl ──"
+: > "$DIAG_DAILY_FILE"; rm -f "$DIAG_DAILY_BEAT"
+cat > "$T/withbeat.json" <<'JSON'
+[{"d":"2026-11-22","kind":"api","plat":"IOS","ver":"2.1.1","s1":"a","s2":"b","devices":"9","users":"9","events":"9"},
+ {"d":"2026-11-22","kind":"__beat__","plat":"","ver":"","s1":"","s2":"","devices":"0","users":"0","events":"1200"}]
+JSON
+_store_range() { local rc=0; diag_daily_store "$1" 2026-11-22 2026-11-23 "$2" >/dev/null || rc=$?; echo "$rc"; }
+H_ERR_HIT=0
+h_run _store_range "$T/withbeat.json" ga4 > "$T/out" 2>/dev/null || true
+h_assert_eq "0	0" "$(cat "$T/out")	${H_ERR_HIT}" "写入：返回 0，ERR 未触发"
+h_assert_eq "1	0" "$(jq -s length "$DIAG_DAILY_FILE")	$(jq -s '[.[] | select(.kind == "__beat__")] | length' "$DIAG_DAILY_FILE")" "daily.jsonl 只有报错行（旧版本代码读到心跳行会算错，回退要安全）"
+h_assert_eq "2026-11-22 ga4 1200,2026-11-23 ga4 0" "$(jq -sr 'map("\(.d) \(.src) \(.events)") | join(",")' "$DIAG_DAILY_BEAT")" "心跳：22 日 1200 条；23 日查询没回 → 写 0（取过、没数据）"
+h_run _store_range "$T/empty.json" posthog > "$T/out" 2>/dev/null || true
+h_assert_eq "4" "$(jq -s length "$DIAG_DAILY_BEAT")" "PostHog 写入不抹 GA4 的心跳行（按来源整段替换）"
+h_assert_eq "[]	[2026-11-20 2026-11-21]" "[$(_diag_beat_need ga4 '["2026-11-22","2026-11-23"]')]	[$(_diag_beat_need ga4 '["2026-11-20","2026-11-21","2026-11-22"]')]" "_diag_beat_need：有行（哪怕 0）= 取过；没行 = 要补"
+
+echo "── 5. 断数检测 diag_daily_gaps：只看心跳——某来源当天 0 条事件而前 7 天每天都有 → 报出来 ──"
+: > "$DIAG_DAILY_FILE"; : > "$DIAG_DAILY_BEAT"
 for k in 1 2 3 4 5 6 7; do
   d="$(_diag_day_add 2026-11-23 "-$k")"
-  printf '{"d":"%s","kind":"api","plat":"IOS","ver":"2.1.2","s1":"a","s2":"b","devices":1,"users":1,"events":1,"src":"posthog"}\n{"d":"%s","kind":"api","plat":"IOS","ver":"2.1.1","s1":"a","s2":"b","devices":9,"users":9,"events":9,"src":"ga4"}\n' "$d" "$d" >> "$DIAG_DAILY_FILE"
+  printf '{"d":"%s","src":"posthog","events":500}\n{"d":"%s","src":"ga4","events":900}\n' "$d" "$d" >> "$DIAG_DAILY_BEAT"
+  printf '{"d":"%s","kind":"api","plat":"IOS","ver":"2.1.1","s1":"a","s2":"b","devices":9,"users":9,"events":9,"src":"ga4"}\n' "$d" >> "$DIAG_DAILY_FILE"
 done
-printf '{"d":"2026-11-23","kind":"api","plat":"IOS","ver":"2.1.1","s1":"a","s2":"b","devices":9,"users":9,"events":9,"src":"ga4"}\n' >> "$DIAG_DAILY_FILE"
+# 当天：GA4 一条报错都没有（daily.jsonl 无当天行），但心跳 300 条；PostHog 心跳 0
+printf '{"d":"2026-11-23","src":"ga4","events":300}\n{"d":"2026-11-23","src":"posthog","events":0}\n' >> "$DIAG_DAILY_BEAT"
 _gap_like_caller() { local g; g="$(trap - ERR; diag_daily_gaps 2026-11-23 2026-11-23)"; echo "[$g]"; }
 H_ERR_HIT=0
 h_run _gap_like_caller > "$T/out" 2>/dev/null || true
-h_assert_eq "[posthog@2026-11-23]	0" "$(cat "$T/out")	${H_ERR_HIT}" "PostHog 当天 0 行 → 报 posthog@2026-11-23（GA4 有行也盖不住），ERR 未触发"
+h_assert_eq "[posthog@2026-11-23]	0" "$(cat "$T/out")	${H_ERR_HIT}" \
+  "PostHog 当天 0 条事件 → 报；⛔ GA4 当天没有报错行但有 300 条事件 → 不报（改回读报错行则多报 ga4@，变红）；ERR 未触发"
 
 h_summary

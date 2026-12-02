@@ -34,8 +34,8 @@ STATE="${CRASH_REPORT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/crash-tri
 **L0 每小时诊断告警**（change `crash-tech-diagnostics`）：
 - 注册：`hermes cron create '5 * * * *' --name diag-hourly --no-agent --script diag-hourly.sh`；包装脚本由 `install.sh` 生成（⚠️ `update.sh` 不生成，只在缺失时提示）。整点后 5 分钟跑，判定上一个完整 MYT 小时，并复判再往前一小时（晚到事件，复判时才达到阈值的签名发「复判补报」卡；`hits.jsonl` / `evals.jsonl` 的复判行带 `recheck:true`，`health-diag.json` 的 `recheck_sent` 是补报数）。
 - 投递目标**只认** `$STATE/local.env` 的 `CRASH_REPORT_DIAG_ALERT_CHAT_ID`，未设置 → 照常计算、不投递、日志写原因，⛔ 不回落日报群。L0 自身失败的告警卡也只发这个目标，且只在「上次成功 → 本次失败」时发一次（标记 `$STATE/diag/.alerted-failure`，下次成功才删）。
-- 回退：`hermes cron pause 01c4ed7d509e` 停 L0；L0 只写 `$STATE/diag/` 里的小时聚合 / 去重状态与 `health-diag.json`，⛔ 不碰 L1 / L2 的基准。停用后这些文件留着无害；彻底撤掉就删 `diag/hourly.jsonl`、`coverage.json`、`coverage-posthog.json`、`alerted.json`、`hits.jsonl`（⚠️ `daily*.json*` 是 L1 / L2 的日聚合，不要一起删）。
-- **数据缺失**（某一侧——GA4 或 PostHog，各判各的——本小时与上一小时都没有接口类数据，而前 7 天同小时**每天**都有）时：发一张橙色「数据缺失」卡（6 小时去重），之后**非零退出**、`health-diag.json` 写 `ok:false`，不再叠加一张泛化的失败卡。spec 对这种情况的要求是「检查失败不冒充平稳」。
+- 回退：`hermes cron pause 01c4ed7d509e` 停 L0；L0 只写 `$STATE/diag/` 里的小时聚合 / 去重状态与 `health-diag.json`，⛔ 不碰 L1 / L2 的基准。停用后这些文件留着无害；彻底撤掉就删 `diag/hourly.jsonl`、`beat.jsonl`、`coverage.json`、`coverage-posthog.json`、`alerted.json`、`hits.jsonl`（⚠️ `daily*.json*` 是 L1 / L2 的日聚合，不要一起删）。
+- **数据缺失**（某一侧——GA4 或 PostHog，各判各的——本小时与上一小时都没有任何接口结果事件（`api_result`，成功失败都算；本地 `diag/beat.jsonl` 的心跳行），而前 7 天同小时**每天**都有）时：发一张橙色「数据缺失」卡（6 小时去重），之后**非零退出**、`health-diag.json` 写 `ok:false`，不再叠加一张泛化的失败卡。spec 对这种情况的要求是「检查失败不冒充平稳」。
 - **L0 停摆由 L1 卡片兜底**：`health-diag.json` 存在且超过 3 小时没跑、最近一次失败或读不出时，日报卡片加一行。cron 停了或锁残留时，L0 自己发不出任何告警。
 - **投递目标 = 日报群**「Dino 崩溃 & 性能日/周报」（`oc_655033f1f85fa04f9eac25d56f056fc9`）：维护者 2026-11-27 定，同日 14:25 写进生产机 `local.env`（备份 `local.env.bak-20261127-pm`）。在此之前（11-26 16:05 ～ 11-27 14:05）发的是「Dino AI 客服测试」群 `oc_706585b425aa175d888509b372deaebe`，那个群只是测试用。⚠️ 仍然只认 `CRASH_REPORT_DIAG_ALERT_CHAT_ID`：这一行删掉就不投递，⛔ 不会自动回落到 `CRASH_REPORT_CHAT_ID`。`$STATE/diag/hits.jsonl` 记每次命中，`evals.jsonl` 记每小时接近阈值的签名（量化晚到事件），2026-12-04 汇总命中数与实际费用报维护者。
 
@@ -109,9 +109,9 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 ├── logs/                        保留 60 天，**整目录按 mtime 清**（含 bq-stderr-<TS>.log）
 ├── publish/                     每次运行 rm -rf 重建的投递目录
 ├── diag/                        技术诊断（change crash-tech-diagnostics），见下表
-│   ├── hourly.jsonl / coverage.json / alerted.json / hits.jsonl / last-*.json（含 last-card-recheck.json）   L0 每小时告警
+│   ├── hourly.jsonl / beat.jsonl / coverage.json / alerted.json / hits.jsonl / last-*.json（含 last-card-recheck.json）   L0 每小时告警
 │   ├── coverage-posthog.json                                                   L0 的 PostHog 一侧覆盖
-│   └── daily.jsonl / daily-coverage.json / daily-coverage-posthog.json          L1 / L2 的日聚合
+│   └── daily.jsonl / daily-beat.jsonl / daily-coverage.json / daily-coverage-posthog.json   L1 / L2 的日聚合
 ├── path.env                     setup.sh 探测生成（只有 PATH），install.sh / update.sh 每次覆写
 ├── local.env                    机器本地配置（CRASH_REPORT_CHAT_ID / CRASH_REPORT_DIAG_ALERT_CHAT_ID / CRASH_REPORT_POSTHOG_API_KEY，600），**人手写，脚本永不覆写**
 └── *.json                       基准文件，**保持顶层不动**（见下表）
@@ -133,10 +133,10 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 | `report-index.jsonl` | 历次日报/周报的飞书文档 URL，索引页据此渲染归档表；**不可再生**（飞书端无法枚举本 bot 文档），2026-08-20 从仓库移入 |
 | `last-snapshot.json` | L2 变化检测基准；**首跑无基准时只建基线不报新增**（否则刷一屏「新增」）。⚠️ **提升在 `NO_DELIVER` 闸门之前**（`crash-weekly.sh:624`），所以「跑两次对比产物」这个验收方法在 L2 上不成立——第二次会看到零变化。测试前先备份它 |
 | `health-daily.json` / `health.json` / `health-diag.json` | L1 / L2 / L0 的健康状态 |
-| `diag/hourly.jsonl` + `coverage.json` | L0 的小时聚合（签名 × 平台 × 版本，保留 15 天）与「各 UTC 日取自哪张表、何时取」。丢了不致命：下次运行自动回填前 7 天（约 20 GB，⛔ 不当作基线 0），但**费钱**——换机时一起带走 |
+| `diag/hourly.jsonl` + `coverage.json` | L0 的小时聚合（签名 × 平台 × 版本，保留 15 天）与「各 UTC 日取自哪张表、何时取、带不带心跳行」；同目录 `beat.jsonl` 是每来源每小时一行的心跳（全部接口结果事件数，断数判定用，同样保留 15 天；单独丢了它，下次运行也会重取前 7 天）。丢了不致命：下次运行自动回填前 7 天（约 20 GB，⛔ 不当作基线 0），但**费钱**——换机时一起带走 |
 | `diag/coverage-posthog.json` / `daily-coverage-posthog.json` | PostHog 一侧的覆盖（两边都取，每个平台 × 版本 × 天取设备多的一边（App 从 iOS 2.1.2 / Android 2.1.1 起改发 PostHog，没合入迁移的分支仍发 GA4）），和 GA4 的分开记；本地行带 `src` 区分来源、按来源整段替换（design 决策 8）。丢了只会让下次运行把 PostHog 那几天重取一遍，不计费 |
 | `diag/alerted.json` | L0 去重状态 `{签名: {sent, first, last}}`。丢了 → 正在持续的激增会再发一张卡 |
-| `diag/daily.jsonl` + `daily-coverage.json` | L1 / L2 的技术诊断日聚合（全版本，保留 60 天）。L1 每天重取前一日、缺历史自动补；周报「前 4 周未出现」靠它。生产机首次启用前一次性回填 **35 天**，覆盖周报「前 4 周」：维护者 2026-11-26 批准，执行前先报 dry-run 字节数 `bash bin/diag-backfill.sh 35 --dry-run`。2026-11-26 已执行，实际计费 47.41 GB，写入 19507 行 |
+| `diag/daily.jsonl` + `daily-coverage.json` | L1 / L2 的技术诊断日聚合（全版本，保留 60 天）。同目录 `daily-beat.jsonl` 是日级心跳（每来源每天一行：当天全部 `app_diagnostic` 事件数，0 条也写 0），日级断数只看它；丢了会自动补：日报补前 7 天（GA4 约 19 GB），周报再补到前 13 天。L1 每天重取前一日、缺历史自动补；周报「前 4 周未出现」靠它。生产机首次启用前一次性回填 **35 天**，覆盖周报「前 4 周」：维护者 2026-11-26 批准，执行前先报 dry-run 字节数 `bash bin/diag-backfill.sh 35 --dry-run`。2026-11-26 已执行，实际计费 47.41 GB，写入 19507 行 |
 | `ledger/dispositions.json` | issue 处置结论（`issue_id` → `{first_seen, disposition, note}`，键跨 `error_type` 统一）。⛔ **不可重算的人工资产**：人工独占写入，跑批只读、前后逐字节一致。**L2 收尾自动落副本到 `backup/dispositions/`**（内容变化时才落，落后 `cmp` 校验；失败只告警不中止跑批）。⚠️ 它防的是误覆写 / 误删 / 损坏，⛔ **防不住整台机器丢失**——异地那一层仍靠人工 scp。⚠️ 它是 NON_FATAL 现状表人工结论的**唯一**存续途径——那张表是按受影响安装取头部的滚动榜单，旧做法「从上一版表格解析再写回」在行掉榜时就把结论丢了。⛔ 不在 `$STATE` 里就等于永久丢失，**必须与 `last-snapshot.json` 同级纳入备份**（`git clean -xfd` / 换机都会抹掉）。文件缺失 → 降级渲染 + 标注；⛔ 内容损坏 → 台账本轮不更新且整跑非零退出，绝不以空结论覆写 |
 
 旧口径周报归档 `ledger/weekly-index.jsonl` 由 `build_index()` 读时与 `report-index.jsonl` 合并，避免历史断链。

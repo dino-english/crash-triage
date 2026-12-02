@@ -18,6 +18,9 @@
 #   daily.jsonl                   diag-daily.sql / diag-daily.hogql 的行 {d, kind, plat, ver, s1, s2, devices, users, events, src}
 #   daily-coverage.json           GA4 一侧 {<MYT 日>: <取数 epoch 秒>}——判定某日是否已完整取过（core diag_need_days）
 #   daily-coverage-posthog.json   PostHog 一侧，格式同上
+#   daily-beat.jsonl              心跳行 {d, src, events}：该来源该 MYT 日全部 app_diagnostic 事件数（change crash-diag-day-gaps-heartbeat）。
+#                                 取过的每一天都有一行，0 条也写 0——「有没有这一行」= 取没取过心跳，「events > 0」= 当天有数据。
+#                                 日级断数（diag_daily_gaps）只看它；⛔ 不看报错行，没人报错不等于数据没来。
 
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/posthog.sh"
@@ -25,7 +28,9 @@
 DIAG_DAILY_FILE="$STATE/diag/daily.jsonl"
 DIAG_DAILY_COV="$STATE/diag/daily-coverage.json"
 DIAG_DAILY_COV_PH="$STATE/diag/daily-coverage-posthog.json"
+DIAG_DAILY_BEAT="$STATE/diag/daily-beat.jsonl"
 DIAG_DAILY_KEEP_DAYS=60          # 周报「前 4 周未出现」要 35 天；多留排障
+DIAG_DAILY_BEAT_DAYS=13          # 心跳最多往回补几天：周报传 D-1，判 D-7 ～ D-1、基线最早到 D-14 = D-1 之前的 13 天；⛔ 不跟着周报的 34 天回看走（白扫 20 张表）
 # shellcheck disable=SC2034  # 由 L1 / L2 读取
 DIAG_DAILY_MIN=50                # 日级激增：签名级 ≥50 台且 ≥3× 前 7 天均值（回测定稿，design 决策 3）
 # shellcheck disable=SC2034  # 由 L1 读取
@@ -116,10 +121,21 @@ _diag_store_locked() {
   tmp="$DIAG_DAILY_FILE.tmp.$$"
   { [ -s "$DIAG_DAILY_FILE" ] && cat "$DIAG_DAILY_FILE"; true; } \
     | jq -c -s --slurpfile new "$norm" --arg from "$from" --arg to "$to" --arg keep "$keep" --arg src "$kind" '
-        ([ .[] | select(.d < $from or .d > $to or ((.src // "ga4") != $src)) ] + $new[0])
+        ([ .[] | select(.d < $from or .d > $to or ((.src // "ga4") != $src)) ] + [ $new[0][] | select(.kind != "__beat__") ])
         | map(select(.d >= $keep)) | sort_by(.d) | .[]' > "$tmp" \
     || { echo "  ⚠️ 技术诊断：写 daily.jsonl 失败" >&2; rm -f "$norm" "$tmp"; return 1; }
   mv "$tmp" "$DIAG_DAILY_FILE"
+  # 心跳行（查询结果里 kind = '__beat__'）另存 daily-beat.jsonl：区间内每一天都写一行，查询没回的那天写 0
+  tmp="$DIAG_DAILY_BEAT.tmp.$$"
+  { [ -s "$DIAG_DAILY_BEAT" ] && cat "$DIAG_DAILY_BEAT"; true; } \
+    | jq -c -s --slurpfile new "$norm" --arg from "$from" --arg to "$to" --arg keep "$keep" --arg src "$kind" '
+        ($from | strptime("%Y-%m-%d") | mktime) as $a | ($to | strptime("%Y-%m-%d") | mktime) as $b
+        | ([ $new[0][] | select(.kind == "__beat__") ] | map({key: .d, value: .events}) | from_entries) as $n
+        | ([ .[] | select(.d < $from or .d > $to or .src != $src) ]
+           + [ range($a; $b + 1; 86400) | strftime("%Y-%m-%d") | {d: ., src: $src, events: ($n[.] // 0)} ])
+        | map(select(.d >= $keep)) | sort_by(.d) | .[]' > "$tmp" \
+    || { echo "  ⚠️ 技术诊断：写 daily-beat.jsonl 失败" >&2; rm -f "$norm" "$tmp"; return 1; }
+  mv "$tmp" "$DIAG_DAILY_BEAT"
   # 区间内每一天都记取数时刻（某天 0 行也算取过——全天没有一条接口失败不可能，真出现就是数据问题，由产物里的 0 暴露）
   jq -c --arg from "$from" --arg to "$to" --argjson at "$now" '
       ($from | strptime("%Y-%m-%d") | mktime) as $a | ($to | strptime("%Y-%m-%d") | mktime) as $b
@@ -127,7 +143,7 @@ _diag_store_locked() {
     <<<"$( [ -s "$cov" ] && cat "$cov" || echo '{}' )" > "$cov.tmp.$$" \
     || { echo "  ⚠️ 技术诊断：写 $(basename "$cov") 失败" >&2; rm -f "$norm"; return 1; }
   mv "$cov.tmp.$$" "$cov"
-  echo "  技术诊断日聚合 ${from} ～ ${to}（$([ "$kind" = ga4 ] && echo GA4 || echo PostHog)）：$(jq length "$norm") 行"
+  echo "  技术诊断日聚合 ${from} ～ ${to}（$([ "$kind" = ga4 ] && echo GA4 || echo PostHog)）：$(jq '[ .[] | select(.kind != "__beat__") ] | length' "$norm") 行"
   rm -f "$norm"
 }
 
@@ -136,7 +152,7 @@ _diag_store_locked() {
 #   GA4、PostHog 两边各自判缺、各自补（上线后 PostHog 一侧首次补满回看窗口，GA4 一侧不受影响、不重扫）。
 #   ⛔ 任一边失败都返回非零——不能把缺的历史当成基线 0，也不能拿一半的数据冒充全量。
 diag_daily_ensure() {
-  local day="$1" n="$2" max="$3" need days i src cov
+  local day="$1" n="$2" max="$3" need bneed days i src cov
   # 单日 = 两张 UTC 表；11-22 / 11-23 各约 4.3 GB，上限留到 25 GB（审查 G1：10 GB 只剩 16% 余量）
   diag_daily_fetch "$day" "$day" 25000000000 || return 1
   diag_daily_fetch_ph "$day" "$day" || return 1
@@ -144,8 +160,14 @@ diag_daily_ensure() {
   for src in ga4 posthog; do
     if [ "$src" = ga4 ]; then cov="$DIAG_DAILY_COV"; else cov="$DIAG_DAILY_COV_PH"; fi
     need="$(trap - ERR; diag_need_days "$( [ -s "$cov" ] && cat "$cov" || true )" "$days")" || return 1
+    # 心跳没取过的日也要补（上线前取的日、daily-beat.jsonl 丢了）：只看最近 DIAG_DAILY_BEAT_DAYS 天
+    bneed="$(trap - ERR; _diag_beat_need "$src" "$(jq -c --argjson k "$DIAG_DAILY_BEAT_DAYS" '.[-$k:]' <<<"$days")")" || return 1
+    # shellcheck disable=SC2086
+    need="$(printf '%s\n' $need $bneed | sort -u | tr '\n' ' ')"; need="${need# }"; need="${need% }"
     [ -n "$need" ] || continue
-    echo "  技术诊断：本地日聚合（$([ "$src" = ga4 ] && echo GA4 || echo PostHog)）缺 $(printf '%s' "$need" | wc -w | tr -d ' ') 天 → 回填"
+    # ⚠️ 下面按「最早缺的一天 ～ 最晚缺的一天」一条查询取：两头各缺一天时中间整段会一起重取，日志把实际区间写出来
+    # shellcheck disable=SC2086
+    echo "  技术诊断：本地日聚合（$([ "$src" = ga4 ] && echo GA4 || echo PostHog)）缺 $(printf '%s' "$need" | wc -w | tr -d ' ') 天 → 回填 $(printf '%s\n' $need | head -1) ～ $(printf '%s\n' $need | tail -1)"
     # shellcheck disable=SC2086
     if [ "$src" = ga4 ]; then
       diag_daily_fetch "$(printf '%s\n' $need | head -1)" "$(printf '%s\n' $need | tail -1)" "$max" || return 1
@@ -153,6 +175,12 @@ diag_daily_ensure() {
       diag_daily_fetch_ph "$(printf '%s\n' $need | head -1)" "$(printf '%s\n' $need | tail -1)" || return 1
     fi
   done
+}
+
+# _diag_beat_need <ga4|posthog> <MYT 日 JSON 数组> → 这些日里 daily-beat.jsonl 没有该来源那一行的（空格分隔）
+_diag_beat_need() {
+  { [ -s "$DIAG_DAILY_BEAT" ] && cat "$DIAG_DAILY_BEAT"; true; } \
+    | jq -r -s --arg s "$1" --argjson ds "$2" '([ .[] | select(.src == $s) | .d ]) as $have | [ $ds[] | select(. as $d | $have | index($d) | not) ] | join(" ")'
 }
 
 # diag_daily_rows <起日> <止日> [raw] → stdout：本地 daily.jsonl 里区间内的行（JSON 数组），
@@ -171,9 +199,12 @@ diag_daily_rows() {
 }
 
 # diag_daily_gaps <起日> <止日> → stdout：区间内断数的「来源@日」（空格分隔，空串 = 没有），见 core diag_day_gaps。
-#   L1 / L2 取数成功后调：有断数就把这一节降级成「取数失败」——0 行的那天会被记成「取过」，不在这里拦就再也不重取。
+#   L1 / L2 取数成功后调（先 diag_daily_ensure，它保证判定要用的那些天心跳都取过）：有断数就把这一节降级成「取数失败」。
 diag_daily_gaps() {
   local days
   days="$(i=0; d="$1"; while [ "$d" \< "$2" ] || [ "$d" = "$2" ]; do printf '%s\n' "$d"; d="$(_diag_day_add "$d" +1)"; i=$((i + 1)); [ "$i" -le 400 ] || break; done | jq -R . | jq -sc .)"
-  diag_daily_rows "$(_diag_day_add "$1" -7)" "$2" raw | diag_day_gaps "$days"
+  # 只看心跳行（events > 0 = 那天有数据）；⛔ 不看报错行：某来源用户少了以后，一整天没人报错是可能的（F77）
+  { [ -s "$DIAG_DAILY_BEAT" ] && cat "$DIAG_DAILY_BEAT"; true; } \
+    | jq -c -s --arg a "$(_diag_day_add "$1" -7)" --arg b "$2" '[ .[] | select(.d >= $a and .d <= $b and .events > 0) ]' \
+    | diag_day_gaps "$days"
 }

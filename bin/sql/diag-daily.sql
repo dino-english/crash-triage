@@ -34,8 +34,17 @@ WITH ev AS (
   WHERE did NOT IN ('api_result', 'api_request_result', 'api_failure_context')
     AND rt = 'outcome' AND result = 'tech_fail'
 )
-SELECT d, kind, plat, IFNULL(ver, '') AS ver, s1, s2,
-  COUNT(DISTINCT dev) AS devices, COUNT(DISTINCT uid) AS users, COUNT(*) AS events
-FROM sig
-GROUP BY d, kind, plat, ver, s1, s2
+SELECT * FROM (
+  SELECT d, kind, plat, IFNULL(ver, '') AS ver, s1, s2,
+    COUNT(DISTINCT dev) AS devices, COUNT(DISTINCT uid) AS users, COUNT(*) AS events
+  FROM sig
+  GROUP BY d, kind, plat, ver, s1, s2
+  UNION ALL
+  -- 心跳行（change crash-diag-day-gaps-heartbeat）：每个 MYT 日一行，events = 当天**全部** app_diagnostic 事件数。
+  -- 日级断数只看这一行；上面的报错行为 0 不代表断数。同一次扫描，不多计费。外壳层取数后单独存 daily-beat.jsonl。
+  SELECT FORMAT_DATE('%Y-%m-%d', DATE(ts, 'Asia/Kuala_Lumpur')) AS d, '__beat__' AS kind, '' AS plat, '' AS ver, '' AS s1, '' AS s2,
+    0 AS devices, 0 AS users, COUNT(*) AS events
+  FROM ev
+  GROUP BY d
+)
 ORDER BY d, kind, devices DESC

@@ -41,9 +41,15 @@ for d in range(16, 23):
 rows.append({"h": "2026-11-23 18", "plat": "ANDROID", "ver": "2.2.0", "target": "/x/and-220", "code": "http_500", "devices": "15", "users": "15", "events": "15"})
 rows.append({"h": "2026-11-23 21", "plat": "IOS", "ver": "2.1.1", "target": "/x/late", "code": "http_401", "devices": "12", "users": "9", "events": "30"})
 rows.append({"h": "2026-11-23 22", "plat": "IOS", "ver": "2.1.1", "target": "/x/now", "code": "http_500", "devices": "11", "users": "11", "events": "20"})
+# 心跳行（change crash-diag-missing-heartbeat）：有报错行的每个小时各一行，events = 该小时全部接口结果事件数
+def beats(rs):
+    return [{"h": h, "plat": "", "ver": "", "target": "", "code": "__beat__", "devices": "0", "users": "0", "events": "80"}
+            for h in sorted({r["h"] for r in rs})]
+rows += beats(rows)
 json.dump(rows, open(sys.argv[1], "w"))
 ph = [{"h": f"2026-11-{d} 18", "plat": "IOS", "ver": "2.1.2", "target": "/app/v2/onboarding-journey/bootstrap", "code": "http_409", "devices": 1, "users": 1, "events": 1} for d in range(16, 23)]
 ph += [{"h": f"2026-11-23 {h}", "plat": "IOS", "ver": "2.1.2", "target": "/app/v2/onboarding-journey/bootstrap", "code": "http_409", "devices": n, "users": n, "events": n} for h, n in (("17", 3), ("18", 10), ("19", 12))]
+ph += [dict(b, devices=0, users=0, events=80) for b in beats(ph)]
 json.dump(ph, open(sys.argv[1].replace("rows.json", "ph-hourly.json"), "w"))
 PY
 cat > "$T/fx/breakdown.json" <<'JSON'
@@ -82,6 +88,9 @@ if os.environ.get("FAKE_BQ_FAIL") == "1":
 def utcday(h):
     return (dt.datetime.strptime(h, "%Y-%m-%d %H") - dt.timedelta(hours=8)).strftime("%Y%m%d")
 rows = [r for r in json.load(open(os.path.join(d, "fx", "rows.json"))) if utcday(r["h"]) in days and utcday(r["h"]) not in empty]
+# FAKE_NO_ERR_DAYS：这些 UTC 日只剩心跳行（有接口结果事件、没有一条报错）
+noerr = set(os.environ.get("FAKE_NO_ERR_DAYS", "").split())
+rows = [r for r in rows if r["code"] == "__beat__" or utcday(r["h"]) not in noerr]
 print(json.dumps(rows))
 PY
 STUB
@@ -128,6 +137,11 @@ h_assert_contains "$(cat "$T/bq.calls")" "--max_rows=1000000" "⛔ 带 --max_row
 h_assert_eq "20261116 20261117 20261118 20261119 20261120 20261121 20261122 20261123" \
   "$(jq -r 'keys | join(" ")' "$T/state/diag/coverage-posthog.json")" "PostHog 覆盖另记一份，同样 8 个 UTC 日"
 h_assert_eq "10" "$(jq -s '[.[] | select(.src == "posthog")] | length' "$T/state/diag/hourly.jsonl")" "PostHog 的 10 行带 src=posthog 进本地小时聚合"
+h_assert_eq "ga4 80,posthog 80" "$(jq -sr '[.[] | select(.h == "2026-11-23 18") | "\(.src) \(.events)"] | sort | join(",")' "$T/state/diag/beat.jsonl")" \
+  "心跳行两边各存一行 {h, src, events} 进 beat.jsonl（断数判定只看它）"
+h_assert_eq "0" "$(jq -s '[.[] | select(.code == "__beat__" or .devices == null)] | length' "$T/state/diag/hourly.jsonl")" "⛔ 心跳行不进 hourly.jsonl（旧版本代码读到会出错，回退要安全）"
+h_assert_eq "absent" "$(jq -r '.[].sig' "$T/state/diag/last-eval.json" | grep -q '__beat__' && echo present || echo absent)" "⛔ 心跳行不参与签名判定"
+h_assert_eq "1" "$(jq -r '."20261123".beat' "$T/state/diag/coverage.json")" "coverage 记下这次取数带心跳行（beat:1）"
 h_assert_eq "present" "$(grep -q 'ga4-212' "$T/state/diag/hourly.jsonl" && echo present || echo absent)" "存的时候两边原样存（GA4 那行 iOS 2.1.2 也在）"
 h_assert_eq "absent" "$(jq -r '.[].sig' "$T/state/diag/last-eval.json" | grep -q 'ga4-212' && echo present || echo absent)" \
   "⛔ 判定时同一天 iOS 2.1.2 只留设备多的 PostHog 一侧，GA4 那 2 台不参与（不两边相加）"
@@ -260,6 +274,18 @@ h_assert_contains "$(cat "$T/last.log")" "缺 UTC 日：20261116" "⛔ 只有复
 h_assert_eq "2026-11-23 00:00:00	2026-11-25 00:00:00" "$(jq -r '.query.values | [.t0, .t1] | @tsv' "$T/ph.bodies" | head -1)" "PostHog 一条查询覆盖两个 UTC 日"
 rm -f "$T/state/diag/.alerted-failure"
 
+echo "── ⑦a 当天 GA4 一条报错都没有、但接口结果事件照常有：⛔ 不判数据缺失（change crash-diag-missing-heartbeat）──"
+# 2026-12-02 11 点的误报：GA4 一侧旧版本用户少了，连续两小时 0 条报错，但每小时约 80 条接口结果事件、导出没断。
+# 变异：diag-hourly.sh 里把 diag_missing 的入参从 beat.jsonl 改回 hourly.jsonl → 这里变红（判成 GA4 断数）
+: > "$T/lark.calls"
+rc=0; FAKE_NO_ERR_DAYS=20261123 run "2026-11-23 18" || rc=$?
+h_assert_eq "0" "$rc" "退出码 0（没人报错不是检查失败）"
+h_assert_contains "$(cat "$T/last.log")" "数据 ok" "日志：数据 ok"
+h_assert_eq "absent" "$(grep -q '数据缺失' "$T/lark.calls" "$T/last.log" && echo present || echo absent)" "⛔ 不发「数据缺失」卡"
+h_assert_eq "0	1" "$(jq -s '[.[] | select(.src == "ga4" and (.h | startswith("2026-11-23 1")))] | length' "$T/state/diag/hourly.jsonl")	$(jq -s '[.[] | select(.src == "ga4" and .h == "2026-11-23 18")] | length' "$T/state/diag/beat.jsonl")" \
+  "前提成立：本地 GA4 当天 16–19 点确实没有报错行，18 点心跳行在"
+h_assert_eq "true" "$(jq -r .ok "$T/state/health-diag.json")" "health-diag.json ok"
+
 echo "── ⑦ 当天 GA4 整段无数据：卡片写「数据缺失」，不冒充平稳（tasks 4.3）──"
 # ⚠️ 这一小时 PostHog 一侧照常有行（夹具 18 点 10 台）：⛔ 不得因为 PostHog 有数据就把 GA4 中断盖掉（design 决策 8）
 : > "$T/lark.calls"
@@ -271,6 +297,17 @@ h_assert_eq "absent" "$(grep -q 'http_409' "$T/lark.calls" && echo present || ec
 h_assert_eq "false" "$(jq -r .ok "$T/state/health-diag.json")" "health-diag.json 留下失败记录"
 rc=0; FAKE_EMPTY_DAYS=20261123 run "2026-11-23 18" || rc=$?
 h_assert_eq "1	1" "$rc	$(nlark)" "同一小时重跑仍缺：非零退出，6 小时内不重复发卡（夹具只有 17 / 18 点的历史，19 点本就不判缺失）"
+rm -f "$T/state/diag/.alerted-failure"
+
+echo "── ⑦b beat.jsonl 丢了、coverage 还带 beat 标记：重取前 7 天，断数照样报得出（审查 2026-12-02 #1）──"
+# 变异：diag-hourly.sh 里把 _beat_lost 恒置 0 → 日志写「基线完整」、判「数据 ok」，这里变红（断数静默不报）
+jq -c 'del(.["__data_missing__"])' "$T/state/diag/alerted.json" > "$T/a" && mv "$T/a" "$T/state/diag/alerted.json"
+rm -f "$T/state/diag/beat.jsonl"; : > "$T/lark.calls"
+rc=0; FAKE_EMPTY_DAYS=20261123 run "2026-11-23 18" || rc=$?
+h_assert_contains "$(cat "$T/last.log")" "beat.jsonl 不存在或为空" "日志写明心跳文件丢了"
+h_assert_contains "$(cat "$T/last.log")" "回填" "前 7 天重取（不信 coverage 里的 beat 标记）"
+h_assert_eq "1	1" "$rc	$(nlark)" "GA4 当天整段无数据 → 仍报数据缺失、非零退出"
+h_assert_contains "$(cat "$T/lark.calls")" "GA4 一侧没有" "卡片写明是 GA4 一侧"
 rm -f "$T/state/diag/.alerted-failure"
 
 echo "── ⑧ 回填拿不到表：非零退出，⛔ 不当作基线为 0 ──"

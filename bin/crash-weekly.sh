@@ -1766,10 +1766,10 @@ DIAG_W_NEW_MIN=10      # 「本周新出现」的单日峰值下限（同 L0 的
 DIAG_W_TOP_N=10
 _drc=0
 diag_daily_ensure "$(_diag_day_add "$DIAG_W_DAY" -1)" 34 60000000000 || _drc=$?
-# 本周 7 天里某个来源某天 0 行、而前 7 天每天都有 = 断数，⛔ 不冒充「无报错」（design 决策 8，同 L1）
+# 本周 7 天里某个来源某天 0 条诊断事件（心跳，daily-beat.jsonl）、而前 7 天每天都有 = 断数，⛔ 不冒充「无报错」（design 决策 8，同 L1）
 if [ "$_drc" -eq 0 ]; then
   _dgap="$(trap - ERR; diag_daily_gaps "$(_diag_day_add "$DIAG_W_DAY" -7)" "$(_diag_day_add "$DIAG_W_DAY" -1)")" || _drc=$?
-  if [ -n "${_dgap:-}" ]; then echo "  ⚠️ 技术诊断：疑似断数（某来源某天 0 行而前 7 天每天都有）：${_dgap}"; _drc=3; fi
+  if [ -n "${_dgap:-}" ]; then echo "  ⚠️ 技术诊断：疑似断数（某来源某天 0 条诊断事件而前 7 天每天都有）：${_dgap}"; _drc=3; fi
 fi
 if [ "$_drc" -eq 0 ]; then
   # 版本口径 = 周报自己的主力版本（窗口 top2 ∪ 当日 top1），与二 / 三 / 四 / 五段同一份
