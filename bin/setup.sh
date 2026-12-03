@@ -6,6 +6,8 @@ set -euo pipefail
 # 运行根 = 本脚本所在目录的上级（仓库根）。不写死绝对路径，见 crash-daily.sh 同段注释。
 SELF_DIR_SETUP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${CRASH_REPORT_ROOT:-$(dirname "$SELF_DIR_SETUP")}"
+# shellcheck disable=SC1091
+. "$ROOT/bin/lib/repo.sh"   # repo_fetch
 # 状态目录与代码分离（见 crash-daily.sh 同段注释）；默认走 XDG 约定。
 STATE="${CRASH_REPORT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/crash-triage}"
 IOS_REMOTE="${IOS_REMOTE:-https://github.com/dino-english/dino-english-ios.git}"
@@ -83,13 +85,13 @@ clone_or_fetch() {
   # 同级里已有仓库 → 直接用（fetch 保持最新），不重复 clone
   if [ -d "$REPOS_ROOT/$name/.git" ]; then
     echo "  ✅ 同级已有 $REPOS_ROOT/${name}，跳过 clone（fetch 保持最新）"
-    git -C "$REPOS_ROOT/$name" fetch --all --tags --prune --quiet
+    repo_fetch "$REPOS_ROOT/$name"
     return 0
   fi
   # 同级看不到 → 隔离 clone 到 $ROOT/repos
   local dir="$ROOT/repos/$name"
   if [ -d "$dir/.git" ]; then
-    echo "  已存在，fetch：$dir"; git -C "$dir" fetch --all --tags --prune --quiet
+    echo "  已存在，fetch：$dir"; repo_fetch "$dir"
   else
     echo "  clone：$url → $dir"; git clone --quiet "$url" "$dir"
   fi

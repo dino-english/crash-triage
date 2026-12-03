@@ -11,6 +11,7 @@
 #   ④ 更新后的生命周期基准 JSON —— **必须由本脚本产出**：first_seen 的取值优先级只在这里
 #      实现一次。调用方另算一遍必然与表格里的值漂移（2026-08-24 实测：调用方按 `first=今天`
 #      播种，下一轮 $s.first 反过来覆盖了台账里真实的历史首次纳入日期）。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 
 SNAPSHOT="${1:?用法：render-ledger.sh <snapshot.json> <fixmap.json> <prev_table.md或空> <diff.json> <day> <report_url> [issue-seen.json] [seen-cutoff] <dispositions.json>}"
@@ -320,3 +321,5 @@ SEEN_NEXT="$(jq -c --argjson prev "$PREV_JSON" --argjson seen "$SEEN_JSON" \
 ' "$SNAPSHOT" 2>/dev/null || echo '{}')"
 
 printf '%s\x1e%s\x1e%s\x1e%s' "$TABLE_MD" "$TIMELINE_LINES" "$NF_TABLE" "$SEEN_NEXT"
+exit
+}

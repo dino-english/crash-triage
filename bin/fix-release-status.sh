@@ -14,6 +14,7 @@
 # 退出码：0 = 两端都判了；2 = 有一端取数失败（该端条目保留原状态并标 unavailable，**文件照写**）。
 #   ⛔ 调用方用 `|| RC=$?` 接住后照常往下走，并让 unavailable 在呈现处可见（design D6）——
 #      ⛔ 不得把失败静默当成两态：那会让读者以为发版判定照常生效。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 IN="${1:?用法：fix-release-status.sh <fixmap.json> <输出路径>}"
 OUT="${2:?缺少输出路径}"
@@ -108,3 +109,5 @@ n_un="$(jq '[.mapped[] | select(.release_check != "ok")] | length' "$OUT")"
 echo "  发版判定：已判 $n_ok 条 · 不可得 $n_un 条$([ "$REPOS_SYNCED" = 0 ] && echo ' · ⚠️ 仓库未同步，判定可能滞后' || true)" >&2
 RUN_COMPLETED=1
 if [ "$n_un" -gt 0 ]; then exit 2; fi
+exit
+}

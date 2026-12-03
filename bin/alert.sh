@@ -13,6 +13,7 @@
 #       （生产机 local.env 的 CRASH_REPORT_CHAT_ID 是正式群）。
 #
 # 设计约束：**告警自身失败绝不能影响主流程**——所有错误吞掉，恒退出 0。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -138,3 +139,5 @@ else
 fi
 rm -f "$TMP"
 exit 0
+exit
+}

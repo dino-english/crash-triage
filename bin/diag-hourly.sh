@@ -23,6 +23,7 @@
 # ⛔ 投递目标 CRASH_REPORT_DIAG_ALERT_CHAT_ID **只从 $STATE/local.env 读**：先清掉环境里的同名变量。
 #    未设置 → 照常计算、跳过投递并写日志，⛔ 不回落到日报群（spec「告警投递目标由机器决定」）。
 #    L0 自己出错时的失败告警也只发这个目标（alert.sh --to），且只在「上一次成功 → 这一次失败」时发一次。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 unset PYTHONPATH   # Hermes 注入的 3.12 包树让 bq 导入即崩（同 L1 / L2）
 
@@ -455,3 +456,5 @@ rm -f "$ALERT_FLAG"
 audit run.end "写状态" "$(jq -cn --argjson sp "$_n_spike" --argjson se "$_n_send" --argjson re "$_n_psend" '{ok:true,spikes:$sp,sent:$se,recheck_sent:$re}')"
 echo "=== 完成 ==="
 RUN_COMPLETED=1
+exit
+}

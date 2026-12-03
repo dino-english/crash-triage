@@ -16,6 +16,7 @@
 # 崩溃事件是不可变历史，一次抓取永久可用。命中判定 = 本地已存事件数 vs 线上 topIssues 返回的 events 计数：
 # 相等则跳过（0 次额外 MCP 调用），线上更多则只抓增量并追加，已有事件记录不改写。
 # CRASH_REPORT_FORCE_REFETCH=1 强制忽略缓存全量重抓。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 
 ROOT="${CRASH_REPORT_ROOT:?CRASH_REPORT_ROOT 未设置}"
@@ -471,3 +472,5 @@ if [ "$CORRUPT_N" -gt 0 ]; then
 fi
 
 exit "$AGENT_RC"
+exit
+}

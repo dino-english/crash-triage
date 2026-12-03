@@ -14,6 +14,7 @@
 #
 # ⚠️ 最新版在性能段常态无数据（批量表滞后），必须显示「该版本无数据」而非「数据未同步」——
 #    后者是数据源故障语义，天天误报会让人不再看告警。判定序见 data_state()。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 
 # Hermes cron 继承 PYTHONPATH=<hermes-agent>，会让 bq 的 `from utils import bq_error`
@@ -57,7 +58,8 @@ fi
 # 整个覆写 path.env（只留探测出的 PATH 一行），配置写那儿会被 install.sh / update.sh 抹掉。
 # local.env 由人手写、setup.sh 永不触碰，且**在此处 source 会盖掉命令行传入的同名环境变量**——
 # 这正是要的：本机身份由机器决定，不由手打的命令决定（2026-08-20 测试差点把卡片发进正式群）。
-[ -f "$STATE/local.env" ] && . "$STATE/local.env"   # shellcheck disable=SC1091
+# shellcheck disable=SC1091
+[ -f "$STATE/local.env" ] && . "$STATE/local.env"
 # 必须 export：alert.sh / deliver.sh 是**子进程**，local.env 里的普通赋值它们看不见。
 # 2026-08-20 实测：只靠 local.env 的机器，失败告警被 alert.sh 当成「未设置 CHAT_ID」静默跳过。
 # （生产机因 wrapper 里已 export、普通赋值保留 export 属性而侥幸没中招。）
@@ -244,6 +246,8 @@ else
   cleanup_old_runs() { :; }                            # 无 lib.sh 时跳过清理，不阻塞主流程
   day_ago() { date -v-"${1:-0}"d +%Y-%m-%d 2>/dev/null; }   # 同上：保留期清理要用，缺了会整跑失败
 fi
+# shellcheck disable=SC1091
+. "$ROOT/bin/lib/repo.sh" || { echo "❌ 外壳层缺失：bin/lib/repo.sh" >&2; exit 1; }   # repo_fetch / fix_release_ok：⛔ 不退化（缺了发版判定会全被改写成不可得）
 # 核心层（纯函数）。不依赖任何全局，加载顺序任意；缺失则整跑失败——
 # 这些是阈值判定与格式化的唯一实现，退化版本会静默产出错误数字，比直接失败危险得多。
 for _c in format verdict version cache fixrelease tier owner diag; do
@@ -1431,7 +1435,7 @@ if [ "$MCP_OK" = 1 ]; then
   # ⚠️ 失败不中断日报，但判定基于旧 refs，必须在卡片上说出来。
   REPOS_SYNCED=1
   for _fr_r in dino-english-ios dino-english-android; do
-    run_with_timeout 120 git -C "$REPOS_ROOT/$_fr_r" fetch --all --tags --prune --quiet >/dev/null 2>&1 \
+    run_with_timeout 120 repo_fetch "$REPOS_ROOT/$_fr_r" >/dev/null 2>&1 \
       || { REPOS_SYNCED=0; echo "  ⚠️ ${_fr_r} fetch 失败，发版判定基于上次同步的提交与标签" >&2; }
   done
   FIXED_PENDING=0
@@ -1445,7 +1449,7 @@ if [ "$MCP_OK" = 1 ]; then
     AUDIT_FILE="$AUDIT_FILE" RUN_ID="$RUN_ID" CRASH_REPORT_REPOS_SYNCED="$REPOS_SYNCED" \
       "$ROOT/bin/fix-release-status.sh" \
       "$CRASH_DIR/fixmap-scan.json" "$FIXMAP_L1" || _frs_rc=$?
-    if [ "$_frs_rc" -ne 0 ] && [ "$_frs_rc" -ne 2 ]; then
+    if ! fix_release_ok "$_frs_rc" "$FIXMAP_L1"; then   # rc=2 也可能是 bash 语法错，见 lib/repo.sh
       jq '.mapped |= map_values(. + {release_check: "unavailable"})' "$CRASH_DIR/fixmap-scan.json" > "$FIXMAP_L1"
     fi
     # 只数「已修未发版 且 发版判定可得 且 当前仍 OPEN」的。
@@ -3548,3 +3552,5 @@ if [ "${DELIVER_RC:-0}" != 0 ]; then
 fi
 echo "=== 完成 ==="
 RUN_COMPLETED=1
+exit
+}

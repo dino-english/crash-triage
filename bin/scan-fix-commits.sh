@@ -27,6 +27,7 @@
 # 纯函数：只读 git log 与 $STATE/issues/*.json，不写任何文件、不改台账——
 # 幂等性（5.5）由此保证：相同输入必产生相同输出，落台账走 block_replace（task 6），
 # 天然覆盖而非累加，连续两轮跑批扫到同一提交不会在台账里重复记录。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 
 STATE="${1:?用法：scan-fix-commits.sh <STATE目录> <IOS_REPO> <AND_REPO> [回溯天数]}"
@@ -193,3 +194,5 @@ fi
 jq -n --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson w "$WINDOW" \
       --argjson unavail "$UNAVAIL_JSON" --argjson mapped "$MAPPED" --argjson amb "$AMBIGUOUS" \
   '{scanned_at:$t, window_days:$w, platform_unavailable:$unavail, mapped:$mapped, ambiguous:$amb}'
+exit
+}

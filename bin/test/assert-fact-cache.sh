@@ -8,6 +8,7 @@
 # 用法：assert-fact-cache.sh [快照 json]（默认取最近一次 L2 跑批的 snapshot.json）
 #   对快照里出现的每个 issue 断言：文件是合法 JSON · last_synced 是本轮时刻 · window_days 已写入 · latest_event 未倒退。
 # 退出码：0 全通过 / 1 有断言失败
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -uo pipefail
 _FC_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
@@ -108,3 +109,5 @@ echo "ℹ️ 事件数对照：本轮窗口计数合计 ${CLAIMED} · 已存累�
 
 [ $rc -eq 0 ] && echo "✅ 事实层产物断言通过（$n 个 issue）"
 exit $rc
+exit
+}

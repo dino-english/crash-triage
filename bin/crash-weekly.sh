@@ -6,6 +6,7 @@
 #       且会被下一轮 git log --grep 误判为「已修复」，错误自我强化。
 #
 # 变化检测由 jq 做（确定性），模型只负责抓数据 + git 反查。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 
 # Hermes cron 继承 PYTHONPATH=<hermes-agent>，会让 bq 的 `from utils import bq_error`
@@ -46,7 +47,8 @@ else
   PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.npm-global/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 fi
 # 机器本地配置，见 crash-daily.sh 同处注释：setup.sh 会覆写 path.env，配置只能放 local.env
-[ -f "$STATE/local.env" ] && . "$STATE/local.env"   # shellcheck disable=SC1091
+# shellcheck disable=SC1091
+[ -f "$STATE/local.env" ] && . "$STATE/local.env"
 # 必须 export：alert.sh / deliver.sh 是**子进程**，local.env 里的普通赋值它们看不见。
 # 2026-08-20 实测：只靠 local.env 的机器，失败告警被 alert.sh 当成「未设置 CHAT_ID」静默跳过。
 # （生产机因 wrapper 里已 export、普通赋值保留 export 属性而侥幸没中招。）
@@ -111,6 +113,8 @@ else
   on_err() { :; }
   fail() { echo "❌ $*"; exit 1; }
 fi
+# shellcheck disable=SC1091
+. "$ROOT/bin/lib/repo.sh" || { echo "❌ 外壳层缺失：bin/lib/repo.sh" >&2; exit 1; }   # ⛔ 必须在「同步仓库」之前（repo_fetch）
 set -o errtrace
 trap 'on_err' ERR   # 不传 ${LINENO}：bash 3.2 下它不准，位置改由 err_stack 的函数链给
 
@@ -125,7 +129,7 @@ step "同步仓库"
 for r in dino-english-ios dino-english-android; do
   d="$REPOS_ROOT/$r"
   [ -d "$d/.git" ] || fail "$d 不是 git 仓库"
-  git -C "$d" fetch --all --tags --prune --quiet || fail "$r fetch 失败"
+  repo_fetch "$d" || fail "$r fetch 失败"   # 逐个远端按 tagOpt 拉，见 lib/repo.sh
   # 只 fetch，不 checkout / reset：REPOS_ROOT 可能指向你正在用的工作仓库，绝不能破坏未提交状态（只读约束）。
   # 对照分支 = 最近有提交的远程分支（过滤 refs/remotes/origin/HEAD——它的 short 形式是裸 "origin"，会拼出 origin/origin，2026-08-06 踩过）
   br="$(git -C "$d" for-each-ref --sort=-committerdate --format='%(refname:short)' refs/remotes/origin/ \
@@ -237,10 +241,10 @@ fi
 cp "$FIXMAP_FILE" "$OUT_DIR/fixmap-scan.json"
 _frs_rc=0
 "$ROOT/bin/fix-release-status.sh" "$OUT_DIR/fixmap-scan.json" "$FIXMAP_FILE" || _frs_rc=$?
-if [ "$_frs_rc" -ne 0 ] && [ "$_frs_rc" -ne 2 ]; then
-  # rc=2 是「有一端取数失败、文件照写」；其他非零是子脚本自己崩了，产物不可信，从反扫结果重建
+if ! fix_release_ok "$_frs_rc" "$FIXMAP_FILE"; then
+  # 判据见 lib/repo.sh fix_release_ok：rc=2 也可能是 bash 语法错，产物逐条带 release_check 才可信；否则从反扫结果重建
   jq '.mapped |= map_values(. + {release_check: "unavailable"})' "$OUT_DIR/fixmap-scan.json" > "$FIXMAP_FILE"
-  echo "  ⚠️ 发版判定失败（rc=${_frs_rc}），修复状态沿用只比时间的结果并逐条标注「发版判定不可得」"
+  echo "  ⚠️ 发版判定失败（rc=${_frs_rc}，或产物缺 release_check），修复状态沿用只比时间的结果并逐条标注「发版判定不可得」"
 fi
 AMBIG_N="$(jq '.ambiguous | length' "$FIXMAP_FILE" 2>/dev/null || echo 0)"
 [ "$AMBIG_N" -gt 0 ] 2>/dev/null && echo "  ⚠️ 反扫发现 $AMBIG_N 个歧义短标识，未自动更新，详见 fixmap.json"
@@ -2120,3 +2124,5 @@ if [ "$DISPO_STATE" = "corrupt" ]; then
   exit 1
 fi
 RUN_COMPLETED=1
+exit
+}

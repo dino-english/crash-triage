@@ -447,12 +447,12 @@ hermes -z: --toolsets did not contain any valid toolsets.
 |---|---|
 | 租户域名 | `qjphu5vphyf4.jp.larksuite.com` |
 | **主力应用** | 壹帏管家 `cli_aaf7b44ddeb8de14` · lark-cli profile `crash-triage` · 身份钉死 `--as bot` |
-| 另两个应用 | `cli_aad59f453275de18`（Leong Chee Wei's Lark CLI，lark-cli 默认 profile）· `cli_aaf7d7fc6ef9de17`（Dino AI Data Assistant） |
-| 你的 open_id | 壹帏管家下 `ou_edd20a8dbfcc5e3ee279a225aec044d0` · 旧 app 下 `ou_a14d438768dbc819773b94c84f82726a` |
+| 另两个应用 | `cli_aad59f453275de18`（维护者个人的 Lark CLI 应用，lark-cli 默认 profile）· `cli_aaf7d7fc6ef9de17`（Dino AI Data Assistant） |
+| 维护者 open_id | 不入库。按应用隔离（见下），各人查自己的：`lark-cli --profile crash-triage im +chat-members-list --chat-id <正式群> --as bot`，在 users 里找本人 |
 
 ⚠️ **open_id 按 app 隔离**，跨 app 用会报 `99992361 open_id cross app`。群 ID（`oc_`）是租户级的，不受影响。
 
-### 文件夹（2026-08-18 建，均已授予你 full_access）
+### 文件夹（2026-08-18 建，均已授予维护者 full_access）
 
 ```
 Dino 崩溃 & 性能日/周报   ExuPfsz3Rl1x7kdIQRojxeFVpue
@@ -474,11 +474,11 @@ Dino 崩溃 & 性能日/周报   ExuPfsz3Rl1x7kdIQRojxeFVpue
 | 场景 | ID |
 |---|---|
 | 正式群 | `oc_655033f1f85fa04f9eac25d56f056fc9`（Dino 崩溃 & 性能日/周报） |
-| 私聊验证 | `ou_edd20a8dbfcc5e3ee279a225aec044d0` |
+| 私聊验证 | 你自己在主力应用下的 open_id（`ou_…`，查法见上「维护者 open_id」） |
 
 `deliver.sh` 按前缀分流：`ou_` 走 `--user-id`，其余走 `--chat-id`。每台机器在 `$STATE/local.env`
 里写自己的 `CRASH_REPORT_CHAT_ID`：开发机（MacBook）填私聊，**只有生产机（Mac mini）填正式群**。
-机制说明见 CLAUDE.md「部署实例」。
+机制说明见 [docs/CLAUDE-部署与运维.md](../docs/CLAUDE-部署与运维.md)「部署实例：飞书侧固定资源」。
 
 ### scope 现状（2026-08-18）
 

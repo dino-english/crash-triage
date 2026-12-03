@@ -22,6 +22,7 @@
 # 用法：fetch-snapshot-bq.sh <输出目录> [fixmap.json]
 #   fixmap.json 可选，由 scan-fix-commits.sh 产出；给了就填 fix_commit /
 #   fix_branches，不给就置 null（与模型路径在 Android 上的行为一致）。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 
 OUT_DIR="${1:?用法：fetch-snapshot-bq.sh <输出目录> [fixmap.json]}"
@@ -261,3 +262,5 @@ if [ "$REC_FAILED" -gt 0 ]; then _rec_fail_note=" · ⚠️ 失败 ${REC_FAILED}
 echo "  事实层缓存 · 记录: 更新 $REC_UPDATED 条${_rec_fail_note} (观测字段每轮无条件刷新，window_days=$DAYS)"
 echo "  → $SNAP"
 RUN_COMPLETED=1
+exit
+}

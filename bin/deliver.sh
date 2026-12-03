@@ -8,6 +8,7 @@
 #
 # 用法：deliver.sh [manifest.json]         默认 $STATE/publish/manifest.json
 #      CRASH_REPORT_DRY_RUN=1 只打印不投递
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 unset PYTHONPATH
 
@@ -33,7 +34,8 @@ else
 fi
 # 机器本地配置，见 crash-daily.sh 同处注释。deliver.sh 是投递的唯一出口，这里再 source 一次，
 # 是为了拦住「拿别处产出的 manifest 在本机补投」——那份 manifest 里的 chat_id 可能是正式群。
-[ -f "$STATE/local.env" ] && . "$STATE/local.env"   # shellcheck disable=SC1091
+# shellcheck disable=SC1091
+[ -f "$STATE/local.env" ] && . "$STATE/local.env"
 # 必须 export：alert.sh / deliver.sh 是**子进程**，local.env 里的普通赋值它们看不见。
 # 2026-08-20 实测：只靠 local.env 的机器，失败告警被 alert.sh 当成「未设置 CHAT_ID」静默跳过。
 # （生产机因 wrapper 里已 export、普通赋值保留 export 属性而侥幸没中招。）
@@ -394,7 +396,7 @@ send_card() { # $1=card.json
   jq empty "$card" || fail "卡片 JSON 不合法：$card"
   strip_unfilled_links "$card"
   if [ "$DRY_RUN" = "1" ]; then
-    echo "  [dry-run] "${LK[@]}" im +messages-send → ${CHAT_ID}（interactive, as=$LARK_AS, idempotency-key=${RUN_ID}）"
+    echo "  [dry-run] ${LK[*]} im +messages-send → ${CHAT_ID}（interactive, as=$LARK_AS, idempotency-key=${RUN_ID}）"
     return 0
   fi
   # ou_ 是人（私聊，首次部署验证用），oc_ 是群——两者走不同的 flag
@@ -882,3 +884,5 @@ if [ -e "$DELIVER_FAIL_MARK" ]; then
 fi
 echo "=== 投递完成 ==="
 RUN_COMPLETED=1
+exit
+}

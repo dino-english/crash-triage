@@ -10,6 +10,7 @@
 # ⛔ 大回填执行前**先报 dry-run 字节数给维护者**（生产机 35 天回填由维护者 2026-11-26 批准并已执行，
 #    实际计费 47.41 GB；以后换机 / 重建再回填，照样先报字节数、等批准）。日常补缺由 L1 / L2 自己做，不需要跑本脚本。
 # ⚠️ 只写 $STATE/diag/daily*.json*，不碰 L0 的小时聚合（L0 首次运行自己回填前 7 天）。
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -euo pipefail
 unset PYTHONPATH
 
@@ -54,3 +55,5 @@ else
   diag_daily_fetch "$FROM" "$TO" 200000000000
   diag_daily_fetch_ph "$FROM" "$TO"
 fi
+exit
+}

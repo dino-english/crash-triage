@@ -10,6 +10,7 @@
 # 这三条现在都是下面的机械断言。
 #
 # 用法：bash bin/test/assert-artifacts.sh [publish 目录]（缺省取 $STATE/publish）
+{ # 整段读入内存再执行：跑批中原地覆写本文件不会让运行中的进程错位（CLAUDE.md「跑批期间不得改 bin/**」）
 set -uo pipefail
 ROOT="${CRASH_REPORT_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 STATE="${CRASH_REPORT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/crash-triage}"
@@ -98,3 +99,5 @@ check_card_table_no_link "$PUB/card.json"
 check_card_colnames "$PUB/card.json"
 printf '── 产物自检：%s 通过，%s 失败\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
+exit
+}

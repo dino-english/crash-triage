@@ -19,9 +19,18 @@ ASSIGN = re.compile(r'^([A-Z][A-Z0-9_]*)=')
 #    后果有两层：①那 170 个函数的先用后定从来没被检查过（当天就踩了 internal_note）；
 #    ②它们的函数体被当成顶层扫描，`in_func` 的排除形同虚设，不误报纯属运气。
 FUNC_S = re.compile(r'^([a-z_][a-z0-9_]*)\(\)\s*\{\s*(?:#.*)?$')
-FUNC_1 = re.compile(r'^([a-z_][a-z0-9_]*)\(\)\s*\{.*\}\s*$')      # 单行函数
+FUNC_1 = re.compile(r'^([a-z_][a-z0-9_]*)\(\)\s*\{.*\}\s*(?:#.*)?$')   # 单行函数（2026-12-03：允许尾随注释）
+# `name() { 语句; …` 跨多行（2026-12-03）：只登记「在这一行定义」，⛔ 不算函数体范围——
+#    它们不一定以列 0 的 `}` 收尾，按 `}` 找结尾会把后面的顶层代码吞进函数体、反而漏检。函数体照旧按顶层扫。
+FUNC_M = re.compile(r'^([a-z_][a-z0-9_]*)\(\)\s*\{')
+CALL_KW = re.compile(r'\b(?:elif|while|until|time|run_with_timeout\s+\S+)\s+(?:!\s+)?([a-z_][a-z0-9_]{2,})(?=[\s);]|$)')
 VAR_USE = re.compile(r'\$\{([A-Z][A-Z0-9_]*)\}|\$([A-Z][A-Z0-9_]*)')
 VAR_DEF = re.compile(r'\$\{[A-Z][A-Z0-9_]*[:-]')                   # ${V:-x} 形式，整体跳过
+# source 进来的库（2026-12-03）：库里的函数记作「在 source 那一行定义」。
+# ⚠️ 原先只认本文件里定义的函数，source 来的函数完全不在检查范围：周报在 :129 调 lib.sh 的 repo_fetch，
+#    lib.sh 到 :146 才 source，check-scripts 全绿放行，跑批 `repo_fetch: command not found` → 发失败卡。
+#    只认路径写死的 `$ROOT/bin/…` 与 `$SELF_DIR/…`；带变量的路径（如 core/${_c}.sh）解析不了，照旧不查。
+SOURCE = re.compile(r'^\s*(?:\.|source)\s+"?\$\{?(ROOT|SELF_DIR)\}?/([A-Za-z0-9_./-]+\.sh)"?')
 
 def func_ranges(lines):
     """返回顶层函数体行号区间 [(start,end)]，函数以列 0 的 `}` 收尾（本仓库风格）。"""
@@ -39,6 +48,15 @@ def func_ranges(lines):
     return out
 
 bad = 0
+BIN = pathlib.Path(sys.argv[1])
+
+def lib_funcs(path):
+    try:
+        ls = path.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    return [m.group(1) for m in map(FUNC_M.match, ls) if m]
+
 for f in sorted(pathlib.Path(sys.argv[1]).rglob('*.sh')):
     if f.name == 'check-scripts.sh':
         continue
@@ -55,19 +73,36 @@ for f in sorted(pathlib.Path(sys.argv[1]).rglob('*.sh')):
         m = ASSIGN.match(raw)
         if m:
             defined.setdefault(m.group(1), n)
+        ms = SOURCE.match(raw)
+        if ms:
+            base = BIN.parent if ms.group(1) == 'ROOT' else f.parent
+            for fn in lib_funcs(base / ms.group(2)):
+                defined.setdefault(fn, n)
         if "trap '" in raw or 'trap "' in raw:
             continue
         body = VAR_DEF.sub('', raw)                    # 剥掉 ${V:-x} 这类
         for a, b in VAR_USE.findall(body):
             used.setdefault(a or b, n)
+        # ⚠️ 前缀补齐（2026-12-03 审查）：if / elif / while / until（可带 !）、`! fn`、`{ fn; }`、`time fn`，
+        #    以及 `run_with_timeout <秒> fn`（函数在参数位）——原先这些位置的调用全看不见，
+        #    本批 4 个新调用点里 lint 只管得住 2 个。
+        # ⚠️ 终止符还要含行尾（2026-12-03）：单独一行、不带参数的调用（`local_fn`）原先整类漏检。
         # ⚠️ 终止符必须含 `)`（2026-09-17）：原先只认空白，于是 `x="$(func)"` 这种
         #    **零参数命令替换**整类漏检——名字后面紧跟的是 `)` 不是空白。
         #    实测全仓有 13 处这种写法，此前一处都没被这条 lint 看过；
         #    当天就踩了：`add_alert "$(internal_note)"` 先用后定，check-scripts 全绿放行，
         #    跑批日志里躺着 `internal_note: command not found` 而退出码是 0（F24 同源的静默）。
-        for name in re.findall(r'(?:^|[;&|]\s*|\$\(\s*|\bthen\s+|\belse\s+|\bdo\s+)([a-z_][a-z0-9_]{2,})(?=[\s)])', raw):
+        for name in re.findall(r'(?:^\s*|[;&|]\s*|\$\(\s*|\bthen\s+|\belse\s+|\bdo\s+|\bif\s+(?:!\s+)?|(?<![\w$])!\s+|(?<!\$)\{\s*)([a-z_][a-z0-9_]{2,})(?=[\s);]|$)', raw):
+            used.setdefault(name, n)
+        # ⚠️ 关键字后、参数位的调用要另跑一遍：上面那条在行首会先把 while / until / time / run_with_timeout
+        #    本身当成名字吃掉（findall 不重叠），后面的函数名就轮不到（审查当场测出 while、run_with_timeout 两种漏）。
+        for name in CALL_KW.findall(raw):
             used.setdefault(name, n)
     # 函数定义行（顶层）
+    for n, raw in enumerate(lines, 1):
+        m = FUNC_M.match(raw)
+        if m and not (FUNC_S.match(raw) or FUNC_1.match(raw)):
+            defined.setdefault(m.group(1), n)
     for a, b in ranges:
         m = FUNC_S.match(lines[a - 1]) or FUNC_1.match(lines[a - 1])
         if m:

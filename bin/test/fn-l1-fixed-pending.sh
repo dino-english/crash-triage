@@ -26,7 +26,8 @@ if grep -qF 'fix-release-status.sh"' "$ROOT/bin/crash-daily.sh"; then
 else
   echo "  ❌ L1 没跑发版判定——告警会退回只比时间"; H_FAIL=$((H_FAIL+1))
 fi
-if grep -qE 'git -C "\$REPOS_ROOT/\$_fr_r" fetch --all --tags --prune' "$ROOT/bin/crash-daily.sh"; then
+# 2026-12-03 起 fetch 走 lib/repo.sh 的 repo_fetch（逐个远端按 tagOpt 拉，tag 照拉），不再是 `fetch --all --tags`
+if grep -qE 'repo_fetch "\$REPOS_ROOT/\$_fr_r"' "$ROOT/bin/crash-daily.sh"; then
   echo "  ✅ 反扫前 fetch（Android 的 main / tag 要新，否则未发版告警滞后到周一，design D5）"; H_PASS=$((H_PASS+1))
 else
   echo "  ❌ L1 没 fetch——合进 main 的修复会被连报 6 天未发版"; H_FAIL=$((H_FAIL+1))
