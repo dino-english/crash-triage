@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Dino（iOS + Android）崩溃 & 性能日报/周报流水线的**部署运行时仓库**——bash + `bq` + `jq` + Hermes cron，无应用代码、无构建、无测试框架，产出投递飞书群 `oc_655033f1f85fa04f9eac25d56f056fc9`。人类接手者的入口是 [README.md](README.md)；本文件是给 Claude Code 的工作规则。
+Dino（iOS + Android）崩溃 & 性能日报/周报流水线的**部署运行时仓库**——bash + `bq` + `jq` + Hermes cron，无应用代码、无构建、无测试框架，产出投递飞书群 `oc_655033f1f85fa04f9eac25d56f056fc9`。人类接手者读 [README.md](README.md)。
 
 三条独立链路（全表见 docs/CLAUDE-部署与运维.md，详规见 bin/INSTALL.md §0）：**L0 诊断告警** `diag-hourly.sh`（每小时 :05；`app_diagnostic` 接口类签名激增，GA4 与 PostHog Logs 两边都取、每个平台 × 版本 × 天取设备多的一边，只给分布不给结论；投递目标只认 `$STATE/local.env` 的 `CRASH_REPORT_DIAG_ALERT_CHAT_ID`）｜**L1 日报** `crash-daily.sh`（每天 08:30；高频数据呈现，不做分析；只统计最新 2 个版本）｜**L2 周报** `crash-weekly.sh`（周一 05:30；数据层零模型，分析层 `claude -p` 失败只降级；主力版本 = 近 7 天会话量 top2）。**三条链路都只读业务仓库，不 commit / 不 push / 不改业务代码。**
 
@@ -38,8 +38,8 @@ cat "$STATE/health-daily.json"   # L1 健康（L2 是 health.json，L0 是 healt
 
   被拦下就按提示改写，⛔ 不绕过。改规则后跑 `bin/test/fn-claude-guard.sh`（双向测试，`ps` 用桩）。⚠️ 钩子只拦 Claude，人在终端里不经过它；给人的版本写在 README「必须知道的坑」，两边要同步。
 
-- ⛔ **跑批期间不得改 `bin/**`**——跑批用到的 bash 脚本都整段包在 `{ … exit; }` 里，启动时整个读进内存，运行中的进程不会错位；但跑批中途才启动的子脚本会读到新代码，同一次跑批混用新旧两版逻辑。判据是「有没有进程在跑」，不是「我改的是不是那个文件」
-- ⛔ **跑批用到的 bash 脚本必须整段包进 `{ … exit; }`**（新加的也一样）：没包的脚本，bash 按字节偏移边读边执行，跑批中被**原地覆写**（`>` 重定向、原地保存的编辑器）会从错位处继续读，报出与改动无关的错误甚至执行拼接逻辑（`git pull`、`sed -i`、Edit 工具是换新文件，不错位）。清单和断言在 `bin/test/fn-script-buffered.sh`（check-scripts 第 8 项会跑它），新脚本加进那张清单
+- ⛔ **跑批期间不得改 `bin/**`**——判据是「有没有进程在跑」，不是「我改的是不是那个文件」：脚本整段读入不会错位，但跑批中途才启动的子脚本会读到新代码，同一次跑批混用新旧两版逻辑
+- ⛔ **跑批用到的 bash 脚本必须整段包进 `{ … exit; }`**，新脚本加进 `bin/test/fn-script-buffered.sh` 的清单（check-scripts 第 8 项）：没包的脚本按字节偏移边读边执行，被原地覆写会从错位处继续读（哪些写法会错位见失效模式登记 F23）
 - ⛔ **终止跑批用 `kill -9`**：默认信号会被 ERR trap 捕获，发一张假故障告警卡
 - ⚠️ **整跑要 5 分钟以上，别设短超时**——进程被信号杀掉会触发 ERR trap，把「被杀」当故障告警发进群
 - ⚠️ DRY_RUN 打完卡片预览就 exit 0，**跑不到 build_index / manifest**——验索引页用 NO_DELIVER
@@ -109,7 +109,7 @@ lark-cli → **lark-cli勘误**。动手改这四块前，按下表读对应那�
 - **L2 根因边界**：崩溃段可出但必须标「未经复核」并区分「✅钻取确认」与「⚠️聚合推断」；**性能段不出根因**；台账只收结论
 - **`claude -p` 必须 `< /dev/null`**，`--mcp-config` 显式传
 - **`repos/` 只 fetch 不 checkout / reset**（自动探测指向同级工作仓库）
-- ⛔ **业务仓库 fetch 一律走 `repo_fetch`（bin/lib/repo.sh），禁写 `fetch --all --tags`**——命令行的 `--tags` 盖掉远端的 `tagOpt`；开发机同时配了 origin（打包机 runner 改写的副本）和 super（dinoclass）时，两边同名 tag 指向不同提交，必然 clobber 失败。`bin/test/fn-repo-fetch.sh` 会拦
+- ⛔ **业务仓库 fetch 一律走 `repo_fetch`（bin/lib/repo.sh），禁写 `fetch --all --tags`**——命令行 `--tags` 盖掉远端的 `tagOpt`，origin 与 super 同名 tag 指向不同提交时必然冲突失败（见 README）。`bin/test/fn-repo-fetch.sh` 会拦
 - ⚠️ **`fix-release-status.sh` 的成败用 `fix_release_ok` 判**（退出码 + 产物逐条带 `release_check`）：rc=2 也可能是 bash 语法错
 - **`unset PYTHONPATH`**（两入口开头）——Hermes 注入的 3.12 包树让 bq/gcloud 导入即崩，报错文案误导为「重装 SDK」
 - **超时用 `run_with_timeout`**，`set -e` 下 `|| RC=$?` 捕获 124 才走降级
@@ -117,7 +117,7 @@ lark-cli → **lark-cli勘误**。动手改这四块前，按下表读对应那�
 
 ## 规格与台账
 
-OpenSpec 驱动（`openspec/`，schema `spec-driven`）。**动手改脚本前先看对应 change 的 design/tasks**——阈值、卡片结构、staleness 兜底都有记录的理由与取舍。台账由 **L2 独占产出**（change `crash-ledger-l2-ownership`），修复状态由反扫两个业务仓库的 commit message 驱动：⚠️ **两种形式都认**（`[crash:<8位id>]` 与事实上正在用的 `Crashlytics[ issue|-Issue]: <32位id>`，后者含 Android 的 trailer 写法，见 F39），⚠️ 且要扫**整条 message 不是 subject**。⛔ 「Android 无此约定故 `fix_commit` 恒 null」是**已订正的过期结论**——原委见 docs/CLAUDE-架构与数据口径.md。
+OpenSpec 驱动（`openspec/`，schema `spec-driven`）。**动手改脚本前先看对应 change 的 design/tasks**——阈值、卡片结构、staleness 兜底都有记录的理由与取舍。台账由 **L2 独占产出**（change `crash-ledger-l2-ownership`），修复状态由反扫两个业务仓库的 commit message 驱动：⚠️ **两种形式都认**（`[crash:<8位id>]` 与事实上正在用的 `Crashlytics[ issue|-Issue]: <32位id>`，后者含 Android 的 trailer 写法，见 F39），⚠️ 且要扫**整条 message 不是 subject**。⛔ 「Android 无此约定故 `fix_commit` 恒 null」**已订正**，见 docs/CLAUDE-架构与数据口径.md。
 
 ## 按任务继续阅读
 
