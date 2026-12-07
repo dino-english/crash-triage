@@ -103,7 +103,7 @@ echo '{"ok":true,"data":{"message_id":"om_fake123"}}'
 STUB
 chmod +x "$T/bin/bq" "$T/bin/lark-cli"
 echo "PATH=\"$T/bin:$PATH\"" > "$T/state/path.env"
-export FAKE_DIR="$T" CRASH_REPORT_STATE_DIR="$T/state" CRASH_REPORT_ROOT="$ROOT"
+export FAKE_DIR="$T" CRASH_REPORT_STATE_DIR="$T/state" CRASH_REPORT_ROOT="$ROOT" CRASH_REPORT_PH_RETRY_DELAY=0   # PostHog 失败用例不真等重试
 ALL_TABLES="$(for d in 16 17 18 19 20 21 22; do printf 'events_202611%s ' "$d"; done)events_intraday_20261123"
 export FAKE_TABLES="$ALL_TABLES"
 

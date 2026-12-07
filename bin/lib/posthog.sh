@@ -17,6 +17,10 @@ PH_PROJECT=423878
 # ⛔ PostHog 查询接口：不写 LIMIT 只回 100 行（hasMore:true）；LIMIT 写得再大也**悄悄截到 50000 行**，
 #    且此时 hasMore 是 null（2026-11-27 实测）。模板一律写 LIMIT 50000，回满 50000 行就当作被截断、判失败。
 PH_MAX_ROWS=50000
+# 瞬时失败（curl 自身失败、HTTP 429 / 502 / 503 / 504）隔这么多秒重试一次，再失败才返回非零。
+# 2026-12-07 22:05 L0 撞上 PostHog 504「Query has hit the max execution time」（平时 2–12 秒、那次 20 秒被拒，
+# 下一小时照常），失败卡 @ 了开发。只读查询，重试不会写出重复。环境变量只给夹具设 0 用。
+PH_RETRY_DELAY="${CRASH_REPORT_PH_RETRY_DELAY:-30}"
 
 # ⛔ 没有「版本分界」常量：哪个版本取哪边由数据决定（core diag_pick，按平台 × 版本 × 天取设备多的一边）。
 #    初版按版本号划分界（iOS ≥ 2.1.2、Android ≥ 2.1.1 取 PostHog），11-27 审查推翻：还没合入迁移的开发分支
@@ -38,7 +42,7 @@ diag_ph_note() {
 #   CRASH_REPORT_BQ_CACHE 非空时同 bqq：按请求内容缓存回包，冻结数据做等价性验收（⛔ 生产禁用）。
 ph_query() {
   local tpl="$1" vals="$2" out="$3" key="${CRASH_REPORT_POSTHOG_API_KEY:-}"
-  local q body resp code rc=0 n ck=""
+  local q body resp code rc=0 n ck="" why tries=0
   _ph_audit() { if declare -F audit >/dev/null; then audit ph.call "" "$(jq -cn --arg t "$tpl" --arg ok "$1" --arg why "${2:-}" --argjson n "${3:-null}" '{template:$t, ok:($ok == "1"), why:$why, rows:$n}')"; fi; }
   [ -n "$key" ] || { echo "  ⚠️ PostHog：未配置 CRASH_REPORT_POSTHOG_API_KEY（\$STATE/local.env）" >&2; _ph_audit 0 no_key; return 1; }
   # ⛔ 可能失败的命令替换一律 `"$(trap - ERR; …)"`：errtrace 下子 shell 继承 ERR trap，失败时先发一张假故障卡（F72）
@@ -53,9 +57,18 @@ ph_query() {
   if [ -n "$ck" ] && [ -s "$ck" ]; then
     cp "$ck" "$resp"; code=200
   else
-    code="$(trap - ERR; printf 'header = "Authorization: Bearer %s"\n' "$key" \
-            | curl -sS --max-time 180 -K - -o "$resp" -w '%{http_code}' -X POST \
-                   "$PH_HOST/api/projects/$PH_PROJECT/query/" -H 'Content-Type: application/json' --data-binary @"$body")" || rc=$?
+    while :; do
+      rc=0; tries=$((tries + 1))
+      code="$(trap - ERR; printf 'header = "Authorization: Bearer %s"\n' "$key" \
+              | curl -sS --max-time 180 -K - -o "$resp" -w '%{http_code}' -X POST \
+                     "$PH_HOST/api/projects/$PH_PROJECT/query/" -H 'Content-Type: application/json' --data-binary @"$body")" || rc=$?
+      why=""
+      if [ "$rc" -ne 0 ]; then why="curl_rc_${rc}"; else case "$code" in (429|502|503|504) why="http_${code}" ;; esac; fi
+      [ -n "$why" ] && [ "$tries" -lt 2 ] || break
+      echo "  ⏳ PostHog：${why}（模板 ${tpl}）：$(trap - ERR; jq -r '.detail // .error // empty' "$resp" 2>/dev/null | head -c 200 || true)，${PH_RETRY_DELAY}s 后重试一次" >&2
+      _ph_audit 0 "$why"
+      sleep "$PH_RETRY_DELAY"
+    done
     if [ "$rc" -ne 0 ]; then
       echo "  ⚠️ PostHog：请求失败（curl rc=${rc}，模板 ${tpl}）" >&2; rm -f "$body" "$resp"; _ph_audit 0 "curl_rc_${rc}"; return 1
     fi

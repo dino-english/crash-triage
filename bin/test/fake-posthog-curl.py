@@ -11,6 +11,7 @@
   FAKE_PH_FAIL=1   curl 自身失败（退出 7，不写回包）
   FAKE_PH_HTTP=400 返回 HTTP 400 + {"type":"validation_error","detail":"fake bad query"}
   FAKE_PH_ROWS=N   返回 N 行单列结果（测 50000 行截断判定）
+  FAKE_PH_HTTP_ONCE=504  只有本夹具目录里的第一次调用返回该 HTTP 码 + 超时回包（测瞬时失败重试），之后照常
   FAKE_PH_FAIL_BREAKDOWN=1  只有分布查询（含 "affected AS"）失败，其余照常
   FAKE_PH_FAIL_BREAKDOWN_T0="YYYY-MM-DD HH:MM:SS"  只有 values.t0 等于它的分布查询失败（复判一侧失败、本小时照常）
   否则按查询文本挑夹具：含 "affected AS" → fx/ph-breakdown.json；含 "AS h," → fx/ph-hourly.json
@@ -40,6 +41,13 @@ if os.environ.get("FAKE_PH_FAIL") == "1" or (os.environ.get("FAKE_PH_FAIL_BREAKD
         _bd and os.environ.get("FAKE_PH_FAIL_BREAKDOWN_T0") == body["query"].get("values", {}).get("t0")):
     sys.stderr.write("curl: (7) fake connection failure\n")
     sys.exit(7)
+_once = os.environ.get("FAKE_PH_HTTP_ONCE")
+_mark = os.path.join(d, "ph.once")
+if _once and not os.path.exists(_mark):
+    open(_mark, "w").close()
+    json.dump({"type": "server_error", "detail": "Query has hit the max execution time before completing."}, open(out, "w"))
+    sys.stdout.write(_once)
+    sys.exit(0)
 if os.environ.get("FAKE_PH_HTTP"):
     json.dump({"type": "validation_error", "detail": "fake bad query"}, open(out, "w"))
     sys.stdout.write(os.environ["FAKE_PH_HTTP"])

@@ -43,6 +43,7 @@ echo "── GA4 成功、PostHog 失败：整节降级（⛔ 不拿一半数据
 bqq() { if [ "$1" = csv ]; then echo "table_id"; for d in 15 16 17 18 19 20 21 22 23; do echo "events_202611$d"; done; else echo '[]'; fi; }
 mkdir -p "$T/bin"; printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$ROOT/bin/test/fake-posthog-curl.py" > "$T/bin/curl"; chmod +x "$T/bin/curl"
 PATH="$T/bin:$PATH"; export FAKE_DIR="$T"
+PH_RETRY_DELAY=0   # posthog.sh 在上面已 source，直接改：PostHog 失败用例不真等重试
 unset CRASH_REPORT_POSTHOG_API_KEY
 H_ERR_HIT=0
 h_run _like_l1 > "$T/out" 2>"$T/err" || true; out="$(tail -1 "$T/out")"   # 前面是进度行

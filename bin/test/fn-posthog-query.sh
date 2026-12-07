@@ -2,6 +2,7 @@
 # shellcheck disable=SC2034  # SQL_DIR 给 source 进来的 query.sh 用
 # ph_query（bin/lib/posthog.sh）的函数级夹具（change crash-tech-diagnostics「PostHog 双源」）：
 #   正常回包 → 行对象｜未配置 key / curl 失败 / HTTP 错误 / 回满 50000 行 → 只返回非零、写明原因、不踩 ERR trap｜
+#   瞬时失败（curl 失败 / 429 / 5xx 网关类）重试一次、其余 HTTP 错误不重试｜
 #   ⛔ key 不上命令行（ps 看得见）｜⛔ 来自数据的值走 values、不拼进查询文本｜缓存目录冻结回包。
 # ⛔ 必须跑在 harness 的生产 shell 设置下；h_run 在当前 shell 调、输出写文件（否则 H_ERR_HIT 传不回来）。
 # curl 换成 bin/test/fake-posthog-curl.py，零真实请求。
@@ -15,7 +16,8 @@ PATH="$T/bin:$PATH"; export FAKE_DIR="$T"
 SQL_DIR="$ROOT/bin/sql"
 . "$ROOT/bin/lib/query.sh"
 . "$ROOT/bin/lib/posthog.sh"
-unset CRASH_REPORT_BQ_CACHE FAKE_PH_FAIL FAKE_PH_HTTP FAKE_PH_ROWS
+PH_RETRY_DELAY=0
+unset CRASH_REPORT_BQ_CACHE FAKE_PH_FAIL FAKE_PH_HTTP FAKE_PH_HTTP_ONCE FAKE_PH_ROWS
 H_ERR_HIT=0   # 先于首次引用（check-scripts 第 7 项）
 KEY="phx_fixture_SECRET_123"
 
@@ -74,6 +76,22 @@ done
 H_ERR_HIT=0
 FAKE_PH_ROWS=49999 h_run _like_caller diag-hourly.hogql "$T/v-day.json" > "$T/rc" 2>/dev/null || true
 h_assert_eq "0" "$(cat "$T/rc")" "反向：49999 行不算截断（判据卡在 50000，不是过严）"
+
+echo "── 3a. 瞬时失败重试一次；非瞬时失败不重试（双向）──"
+_ncalls() { wc -l < "$T/curl.argv" | tr -d ' '; }
+H_ERR_HIT=0; rm -f "$T/out.json" "$T/ph.once"; : > "$T/curl.argv"
+FAKE_PH_HTTP_ONCE=504 h_run _like_caller diag-hourly.hogql "$T/v-day.json" > "$T/rc" 2>"$T/err" || true
+h_assert_eq "0	0	2" "$(cat "$T/rc")	${H_ERR_HIT}	$(_ncalls)" "504 一次后成功：返回 0、ERR 未触发、共 2 次请求"
+h_assert_contains "$(cat "$T/err")" "http_504（模板 diag-hourly.hogql）：Query has hit the max execution time" "stderr 写明重试原因与回包原文"
+h_assert_eq "1" "$(jq length "$T/out.json")" "重试后的结果照常写出"
+for case in "FAKE_PH_HTTP=504|2" "FAKE_PH_FAIL=1|2" "FAKE_PH_HTTP=400|1"; do
+  envv="${case%%|*}"; want="${case#*|}"
+  H_ERR_HIT=0; : > "$T/curl.argv"
+  export "${envv?}"
+  h_run _like_caller diag-hourly.hogql "$T/v-day.json" > "$T/rc" 2>/dev/null || true
+  unset "${envv%%=*}"
+  h_assert_eq "1	0	${want}" "$(cat "$T/rc")	${H_ERR_HIT}	$(_ncalls)" "${envv}：返回 1、ERR 未触发、请求 ${want} 次"
+done
 
 echo "── 3b. 成败都留审计事件（同 bqq 的 bq.call；只成功时记 = 失败只在 stderr 里留痕）──"
 audit() { printf '%s\t%s\n' "$1" "$3" >> "$T/audit.log"; }
