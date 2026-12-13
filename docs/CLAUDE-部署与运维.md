@@ -113,7 +113,7 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 │   ├── coverage-posthog.json                                                   L0 的 PostHog 一侧覆盖
 │   └── daily.jsonl / daily-beat.jsonl / daily-coverage.json / daily-coverage-posthog.json   L1 / L2 的日聚合
 ├── path.env                     setup.sh 探测生成（只有 PATH），install.sh / update.sh 每次覆写
-├── local.env                    机器本地配置（CRASH_REPORT_CHAT_ID / CRASH_REPORT_DIAG_ALERT_CHAT_ID / CRASH_REPORT_POSTHOG_API_KEY，600），**人手写，脚本永不覆写**
+├── local.env                    机器本地配置（CRASH_REPORT_CHAT_ID / CRASH_REPORT_DIAG_ALERT_CHAT_ID / CRASH_REPORT_POSTHOG_API_KEY / CLAUDE_CODE_OAUTH_TOKEN，600），**人手写，脚本永不覆写**
 └── *.json                       基准文件，**保持顶层不动**（见下表）
 ```
 
