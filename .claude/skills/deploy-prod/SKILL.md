@@ -20,15 +20,15 @@ description: 部署到生产机 Mac mini——合入 main、ssh 执行 update.sh
 
 在上面第 2 步 `update.sh` 之后做。下面每条都是对外或花钱的动作，逐条征得同意再执行：
 
-1. **一次性回填日聚合**（维护者 2026-11-26 批准 35 天）。先跑 `bash bin/diag-backfill.sh 35 --dry-run`，把打印出来的字节数报给维护者，同意后去掉 `--dry-run` 再跑。
-   - ⛔ 不跑这一步的话，L2 冷启动要补 35 张表，会超出它 60 GB 的计费上限，周报这一节就会显示「取数失败」。
+1. **一次性回填日聚合**（维护者 2026-11-26 批准 35 天）：`bash bin/diag-backfill.sh 35`。12-20 起只补 PostHog、不计费，不用再报字节数（当时含 GA4，先 `--dry-run` 报字节数；这个参数已删）。
+   - 不跑这一步，L1 第一次跑补 7 天、L2 补 34 天；补了，第一份周报的「前 4 周未出现」才完整。
 2. **写投递目标**：在 `$STATE/local.env` 里写 `export CRASH_REPORT_DIAG_ALERT_CHAT_ID="oc_655033f1f85fa04f9eac25d56f056fc9"`（日报群，维护者 2026-11-27 定）。✅ 已写：11-26 先写的是测试群 `oc_706585…`（备份 `local.env.bak-20261126`），11-27 14:25 改成日报群（备份 `local.env.bak-20261127-pm`）。改之前先确认 cron 那个应用（hermes 上下文 `cli_aaf7d7fc…`）能访问目标群：`HERMES_HOME=~/.hermes lark-cli api GET /open-apis/im/v1/chats/<oc_…> --as bot` 回 `ok:true`。
    - 以后要改发私聊，得用维护者在日报机应用下的 open_id。⚠️ open_id 按应用隔离，开发机上的那个不能直接用；做法是日报机上 `HERMES_HOME=~/.hermes lark-cli im +chat-members-list --chat-id <群> --as bot`，在 users 列表里找本人。
 3. **生成包装脚本**：⛔ **不要整体跑 `install.sh`**。生产机现有的 crash-daily / crash-weekly 包装没有 `export HERMES_HOME`，模板里有，整体跑会把它补进去，日报 / 周报发卡的应用身份可能跟着变（2026-11-26 上线时发现，未核实前不动）。
    - 正确做法：先 `cp -Rp ~/.hermes/scripts ~/.hermes/scripts.bak-<日期>`，再用 python 从 `bin/install.sh` 截出 `w="$HERMES_SCRIPTS/diag-hourly.sh"` 到 `ok "wrapper $w"` 之间那一段，设好 `ROOT` / `STATE` / `PROFILE` / `HERMES_SCRIPTS` 后执行。
    - 执行完 `cmp` 两份旧包装，必须未变。✅ 2026-11-26 按这个做法装好。
 4. **注册 cron**：`hermes cron create '5 * * * *' --name diag-hourly --no-agent --script diag-hourly.sh`，然后把 job id 补进 docs/CLAUDE-部署与运维.md 的调度表。✅ 2026-11-26 已注册，job id `01c4ed7d509e`。注册前先 `env -i HOME=$HOME /bin/bash ~/.hermes/scripts/diag-hourly.sh` 手动跑一次首跑，有问题当场就能看到。
-5. **首跑核验**：看 `cat $STATE/health-diag.json`。首跑会自动回填 L0 前 7 天（约 20 GB，按 design 走，不另批）。
+5. **首跑核验**：看 `cat $STATE/health-diag.json`。首跑会自动从 PostHog 回填 L0 前 7 天（不计费）。
 6. **观察项**：2026-12-04 汇总 `diag/hits.jsonl` 与 `diag/evals.jsonl`，再从 `INFORMATION_SCHEMA.JOBS_BY_USER` 取实际费用，一起报维护者。⚠️ 2026-11-27 上线复判后，同一小时有实时行和 `recheck:true` 行两组：数命中次数先筛 `.recheck != true`（旧行没有这个字段，⛔ 不能写 `.recheck == false`）；补报次数 = `recheck:true` 且 `sent:true`；同一小时实时与复判的设备数对比，就是晚到事件的实测。`sent` 在投递前写入，表示「计划发送」，投递失败那一轮也是 true，要和日志里的 📣 对照。
 
 ## 启用技术诊断的 PostHog 一侧（2026-11-27 增补，design 决策 8，⛔ 每一步先问维护者）

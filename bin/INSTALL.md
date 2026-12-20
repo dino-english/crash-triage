@@ -247,7 +247,7 @@ hermes cron create '30 5 * * 1' --name crash-weekly --no-agent --script crash-we
 hermes cron create '5 * * * *'  --name diag-hourly  --no-agent --script diag-hourly.sh
 ```
 
-⚠️ L0 首次运行本地没有基线，会自动回填前 7 天（约 20 GB，⛔ 不当作基线 0）；L1 / L2 的技术诊断日聚合首次启用前用 `bash bin/diag-backfill.sh <天数> --dry-run` 先报扫描字节数，批准后去掉 `--dry-run` 执行。
+⚠️ L0 首次运行本地没有基线，会自动从 PostHog 回填前 7 天（不计费，⛔ 不当作基线 0）；L1 / L2 的技术诊断日聚合首次启用前跑 `bash bin/diag-backfill.sh <天数>`（12-20 起只补 PostHog，不计费）。
 
 `--script` 是相对 `~/.hermes/scripts/` 的路径，wrapper 由 `install.sh` 生成（写死 `ROOT` / `STATE` / `CHAT_ID` / `LARK_PROFILE`）。`--no-agent` 表示不起 LLM，脚本 stdout 直接投递——所以 wrapper 把 stdout 重定向到 `/dev/null`（卡片由脚本自己用 lark-cli 发）。
 

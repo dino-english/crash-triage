@@ -271,11 +271,11 @@ diag_card() {
                         + " · 只给分布，不判断根因")}}])}}'
 }
 
-# diag_need_dates <coverage.json 内容> <UTC 日期 JSON 数组 ["YYYYMMDD",…]> → 还要取的日期（空格分隔）
-#   coverage.json = {<YYYYMMDD>: {src:"daily"|"intraday", at:<取数 epoch 秒>, beat:1}}
+# diag_need_dates <coverage-posthog.json 内容> <UTC 日期 JSON 数组 ["YYYYMMDD",…]> → 还要取的日期（空格分隔）
+#   coverage-posthog.json = {<YYYYMMDD>: {src:"posthog", at:<取数 epoch 秒>, beat:1}}
 #   beat:1 = 那次取数带心跳行；没有这个标记（加心跳行之前取的）→ 要取，否则断数判定的基线里缺这一天。
-#   取自日表 → 完整；取自 intraday 且取数时刻 ≥ 次日 UTC 00:05 → 视为完整（晚到事件只差几分钟，
-#   design 决策 4）；否则（没取过 / 取的时候那天还没过完）→ 要取。
+#   取数时刻 ≥ 次日 UTC 00:05 → 视为完整（晚到事件只差几分钟，design 决策 4）；
+#   否则（没取过 / 取的时候那天还没过完）→ 要取。12-20 前 GA4 日表的「src=daily 一律完整」随 GA4 取数删掉。
 diag_need_dates() {
   local c="${1:-}"
   [ -n "$c" ] || c='{}'
@@ -283,14 +283,13 @@ diag_need_dates() {
     [ $ds[] | . as $d | ($c[$d] // null) as $e
       | select($e == null
                or ($e.beat // 0) != 1
-               or (($e.src // "") != "daily"
-                   and ($e.at // 0) < (($d | strptime("%Y%m%d") | mktime) + 86400 + 300))) ]
+               or ($e.at // 0) < (($d | strptime("%Y%m%d") | mktime) + 86400 + 300)) ]
     | join(" ")'
 }
 
-# diag_need_days <daily-coverage.json 内容> <MYT 日 JSON 数组 ["YYYY-MM-DD",…]> → 还要取的日（空格分隔）
-#   daily-coverage.json = {<YYYY-MM-DD>: <取数 epoch 秒>}；该日 MYT 次日 00:05 之后取的才算完整
-#  （MYT 日结束 = UTC 当日 16:00，那时两张 UTC 表里这一天的事件都已进表；晚到事件只差几分钟）。
+# diag_need_days <daily-coverage-posthog.json 内容> <MYT 日 JSON 数组 ["YYYY-MM-DD",…]> → 还要取的日（空格分隔）
+#   daily-coverage-posthog.json = {<YYYY-MM-DD>: <取数 epoch 秒>}；该日 MYT 次日 00:05 之后取的才算完整
+#  （MYT 日结束 = UTC 当日 16:00，那时这一天的事件都已入库；晚到事件只差几分钟）。
 diag_need_days() {
   local c="${1:-}"
   [ -n "$c" ] || c='{}'

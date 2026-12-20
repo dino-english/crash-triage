@@ -59,7 +59,7 @@ cd ~/gitWorkspace/crash-triage && git rev-parse --short HEAD && git status --sho
 - **日志保留期**：`$STATE/logs/` 按修改时间保留 60 天，审计保留 60 天。找不到某天的日志，先算一下它是不是已经过了保留期，再下结论说「丢了」。
 - **时间线优先**：先定第一次异常的时刻，再对照那之前的提交（`git log --since`）、`update.sh`、`local.env` / 包装脚本的修改时间（`ls -l`），以及上游 lark-cli / Hermes 的版本变化。
 - **数据异常先怀疑数据**：全零、对不上业务常识时，先查导出表是否停更（记忆 perf-bigquery-export-outage），再看窗口和版本口径，最后才怀疑代码。
-- **报「取数失败」的那一节**：去 `bq-stderr-<TS>.log` 找 bq 原文。常见原因：计费上限（`maximum_bytes_billed`）、超时 124、表不存在（GA4 intraday / 日表切换）。
+- **报「取数失败」的那一节**：去 `bq-stderr-<TS>.log` 找 bq 原文。常见原因：计费上限（`maximum_bytes_billed`）、超时 124、表不存在。
 - **L0 专项**：判定上一个 MYT 小时；本地数据在 `$S/diag/`。数据缺失卡 = PostHog 本小时和上一小时都没有任何接口结果事件（`beat.jsonl` 的心跳行，成功失败都算），而前 7 天同一小时**每天**都有（core `diag_missing`；12-20 起只判 PostHog，GA4 历史心跳行不参与，F79）。⚠️ 只是报错为 0 不会触发（F77）；收到这张卡先 `tail $S/diag/beat.jsonl` 看 PostHog 最近几小时的心跳。
 - **技术诊断的 PostHog 取数**（12-20 起是唯一数据源，change `crash-diag-posthog-only`）：失败原因在日志「⚠️ PostHog：…」那一行（缺 key / curl rc / HTTP 码 + detail / 回满 50000 行被截断，F74）。curl 失败与 HTTP 429 / 502 / 503 / 504 已自动隔 30 秒重试一次（日志「⏳ PostHog：…重试一次」，F78），失败卡出现说明连着两次都失败。某个版本「有会话、诊断为 0」先想 F75（App 换了上报去处）。锁残留看 `$S/diag/.lock`（超过 50 分钟视为残留）。
 - **issue 状态同步**：「已过保留期 N 条」= Crashlytics 按 90 天保留期删掉的老 issue（404），正常；只有「失败 N 条」要查，回包原文在日志里（F76）。

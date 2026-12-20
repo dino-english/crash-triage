@@ -139,7 +139,7 @@ _diag_beat_need() {
 }
 
 # diag_daily_rows <起日> <止日> [raw] → stdout：本地 daily.jsonl 里区间内的行（JSON 数组），
-#   默认经 core diag_pick 二选一（每个平台 × 版本 × 天只留一个来源）；第三参数 raw = 两边原样（断数检测用）。
+#   默认经 core diag_pick 二选一（每个平台 × 版本 × 天只留一个来源）；第三参数 raw = GA4 历史行与 PostHog 行原样（目前只有夹具在用）。
 #   ⚠️ 结果可达数 MB：调用方直接管道给核心层函数的 stdin，⛔ 不要先装进变量再作参数传
 diag_daily_rows() {
   if [ -s "$DIAG_DAILY_FILE" ]; then

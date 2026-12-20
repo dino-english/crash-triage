@@ -212,7 +212,7 @@ else
 fi
 
 step "判定"
-# win_rows <小时> <本地文件>：该小时、前一小时与前 7 天同小时的本地行，两边原样。
+# win_rows <小时> <本地文件>：该小时、前一小时与前 7 天同小时的本地行（GA4 历史行与 PostHog 行原样，断数判定只看 PostHog）。
 #   hourly.jsonl = 报错行，经 diag_pick 二选一后用于激增判定；beat.jsonl = 心跳行，断数判定用
 win_rows() {
   [ -s "$2" ] || { echo '[]'; return 0; }
