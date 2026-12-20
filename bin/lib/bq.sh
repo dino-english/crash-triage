@@ -100,11 +100,3 @@ bqq() { # $1=csv|json  $2=SQL文本 → stdout；超时返回 124，失败返回
 #    iOS   BACKGROUND↔"0"=1068 · FOREGROUND↔"1"=14   Android FOREGROUND↔"true"=162 · BACKGROUND↔"false"=11
 # ⚠️ 放 bin/lib/bq.sh 而非 core：core 要求 env -i 可调用且不依赖外层，这是取数层的 SQL 片段。
 SQL_FG_NORM="COALESCE(NULLIF(process_state, 'UNKNOWN_PROCESS_STATE'), CASE LOWER(IFNULL((SELECT value FROM UNNEST(custom_keys) WHERE key = 'app_foreground' LIMIT 1), '')) WHEN 'true' THEN 'FOREGROUND' WHEN '1' THEN 'FOREGROUND' WHEN 'false' THEN 'BACKGROUND' WHEN '0' THEN 'BACKGROUND' ELSE NULL END)"
-
-# ── 技术诊断接口类签名的过滤谓词（change crash-tech-diagnostics）──────────────────
-# ⛔ **全仓唯一定义**。diag-hourly.sql（L0）与 diag-daily.sql（L1 / L2）都用 {{DIAG_API_PRED}} 引用——
-#    口径写进两份 SQL 就是失效模式 F1，check-scripts 抓不到 SQL 里的重复。
-# 作用在已抽出 did / code 列的 CTE 上：只用 api_result（物理请求，⛔ 不与 api_request_result 相加），
-# code 非空且非 2xx（spec「技术诊断报错签名口径」）。
-# shellcheck disable=SC2034  # 由 L0 / L1 / L2 渲染 SQL 时读取
-SQL_DIAG_API_PRED="did = 'api_result' AND IFNULL(code, '') != '' AND NOT REGEXP_CONTAINS(code, r'^http_2\\d\\d\$')"

@@ -4,7 +4,7 @@
 # ⛔ 本层是**纯函数**：所有输入经位置参数传入，输出经 stdout 返回；不读写文件、不查数据、
 #    不引用任何脚本全局变量（check-scripts 的 core 边界 lint 守着这条）。
 #
-# 小时聚合行（diag-hourly.sql 的输出、本地 hourly.jsonl 的一行）：
+# 小时聚合行（diag-hourly.hogql 的输出、本地 hourly.jsonl 的一行）：
 #   {h:"YYYY-MM-DD HH"(MYT), plat, ver, target, code, devices, users, events}
 # 心跳行另存 beat.jsonl：{h, src, events}（该来源该小时全部接口结果事件数），只给 diag_missing 用。
 # 签名 = target × code；判定在签名级做：同签名各平台 × 版本的设备数相加
@@ -70,7 +70,7 @@ diag_evaluate() {
 # diag_evaluate_days <日 "YYYY-MM-DD"> <下限> <倍数>，stdin = 日聚合行 JSON 数组（含当日与前 7 天） → 同 diag_evaluate
 #   ⚠️ 行数据走 stdin 不走位置参数：7 天日聚合约 0.7 MB、35 天约 3 MB，作为参数传给 jq 会撞
 #      macOS 1 MB 的参数长度上限（ARG_MAX，2026-11-26 回填实测「Argument list too long」）。
-#   行 = diag-daily.sql 的输出（{d, kind, plat, ver, s1, s2, devices, users, events}），**只判接口类**（kind=api）：
+#   行 = diag-daily.hogql 的输出（{d, kind, plat, ver, s1, s2, devices, users, events}），**只判接口类**（kind=api）：
 #   日级阈值只对接口类回测过（tasks 1.3）；流程类不判激增（design 决策 2）。
 #   签名级 = 跨平台、跨版本相加（同日升级版本的设备会被数两次，量级可忽略）；基线 = 前 7 天均值。
 diag_evaluate_days() {
@@ -144,6 +144,8 @@ diag_mark_sent() {
 
 # diag_pick <时间字段名 d|h>，stdin = 行 JSON 数组（日或小时聚合，带 plat / ver / src；没有 src 的旧行按 ga4 算）
 # → 每个「平台 × 版本 × MYT 日」只留一个数据源的行（JSON 数组）：取该桶设备数之和较大的那边，相等取 posthog。
+#   2026-12-20 起新数据只取 PostHog（change crash-diag-posthog-only：GA4 导出排除了 app_diagnostic），
+#   本地留着的 GA4 历史行（hourly 15 天、daily 60 天）仍经这里作基线，出窗后这个函数只剩 posthog 一边。
 #   为什么不按版本号划分界（design 决策 8，11-27 审查推翻了初版）：App 从 iOS 2.1.2、Android 2.1.1 起改发 PostHog，
 #   但还没合入迁移的开发分支照样发 GA4——Android 2.2.0 在 GA4 一直有数据、PostHog 里没有（11-27 实测）。
 #   「版本号越大越晚迁移」不成立，按数据在哪边就取哪边。⛔ 不两边相加：分界前后的 QA / 内部包两边都可能有零星数据。
@@ -163,40 +165,32 @@ diag_pick() {
 }
 
 # diag_day_gaps <MYT 日 JSON 数组 ["YYYY-MM-DD",…]>，stdin = 行 JSON 数组（带 src、d；一行 = 该来源该日有数据）
-# → 「来源@日」（空格分隔，空串 = 没有断数）：该来源这一天 0 行，而前 7 天每天都有行。
+# → 「posthog@日」（空格分隔，空串 = 没有断数）：PostHog 这一天 0 行，而前 7 天每天都有行。
 #   调用方传**心跳行**（当天全部 app_diagnostic 事件数 > 0 的那些日），⛔ 不传报错行：没人报错不等于数据没来（F77）。
-#   某天 0 行也会被记成「取过」（PostHog 摄入中断时接口照样回 200 + 空结果），两个来源合在一起看，
-#   一边的 0 会被另一边的行盖住、谁都发现不了（审查 #4）。稀疏的来源（新版本刚放量）前 7 天凑不齐，不会误报。
+#   某天 0 行也会被记成「取过」（PostHog 摄入中断时接口照样回 200 + 空结果），所以要看心跳（审查 #4）。
+#   ⛔ 只判 PostHog（change crash-diag-posthog-only）：GA4 导出自 2026-12-17 的日表起排除了 app_diagnostic，
+#   本地留着的 GA4 历史心跳行忽略——判 GA4 就会在之后 7 天天天报「取数失败」（12-20 日报实例）。
 diag_day_gaps() {
   jq -r --argjson ds "$1" "$_DIAG_JQ_DEFS"'
     map(. + {src: (.src // "ga4")}) as $rows
     | ([ $rows[] | [.src, .d] | join("@") ] | unique) as $have
-    | [ $ds[] as $d | ("ga4", "posthog") as $s
+    | [ $ds[] as $d | "posthog" as $s
         | select(($have | index($s + "@" + $d)) == null)
         | select([range(1; 8) | day_shift($d; -.)] | all(. as $x | ($have | index($s + "@" + $x)) != null))
         | $s + "@" + $d ]
     | join(" ")'
 }
 
-# diag_pick_suffix <已存在的表名（换行分隔）> <UTC 日期 YYYYMMDD> → 表后缀（日表优先）或空串
-#   ⛔ 同一 UTC 日日表与 intraday 并存时只能取一张（intraday 约滞后一天才删，内容几乎一样）。
-diag_pick_suffix() {
-  if printf '%s\n' "$1" | grep -qx "events_$2"; then printf '%s' "$2"
-  elif printf '%s\n' "$1" | grep -qx "events_intraday_$2"; then printf 'intraday_%s' "$2"
-  fi
-  return 0
-}
-
-# diag_missing <心跳行 JSON 数组（含当前小时，带 src；一行 = 该来源该小时有接口结果事件）> <小时> → 断数的来源（空格分隔，如 "ga4"；空串 = 正常）
-#   按来源分别判（design 决策 8）：该来源本小时与上一小时都没有任何行，而前 7 天同一小时**每天**都有行 → 断数。
+# diag_missing <心跳行 JSON 数组（含当前小时，带 src；一行 = 该来源该小时有接口结果事件）> <小时> → "posthog"（断数）或空串（正常）
+#   PostHog 本小时与上一小时都没有任何行，而前 7 天同一小时**每天**都有行 → 断数。
 #   ⛔ 传心跳行，不传报错行：报错行为 0 只说明没人报错，不说明数据没来（change crash-diag-missing-heartbeat）。
-#   ⛔ 不能两边合起来判：GA4 导出中断会被 PostHog 的行盖住（11-27 双向测试）。
-#   「每天都有」而不是「任一天有」：来源的量一小（新版本刚放量的 PostHog、用户迁走后的 GA4），
-#   夜里连续两小时为 0 是常态，「任一天有」会天天误报（审查 #3）；量大的来源每小时都有，照样抓得到中断。
+#   ⛔ 只判 PostHog（change crash-diag-posthog-only）：GA4 导出自 2026-12-17 的日表起排除了 app_diagnostic，
+#   本地留着的 GA4 历史心跳行忽略——判 GA4 就会把「导出不再有这个事件」当成断数天天报（12-19 ～ 12-20 发了 3 张卡）。
+#   「每天都有」而不是「任一天有」：量小的时段夜里连续两小时为 0 是常态，「任一天有」会天天误报（审查 #3）。
 #   代价：一次中断后的 7 天里，同一小时再断不报（基线那天缺着）。
 diag_missing() {
   jq -rn --argjson rows "$1" --arg h "$2" "$_DIAG_JQ_DEFS"'
-    [ ("ga4", "posthog") as $s
+    [ "posthog" as $s
       | ([ $rows[] | select((.src // "ga4") == $s) | .h ] | unique) as $have
       | def has($x): ($have | index($x)) != null;
       select((has($h) or has(hour_shift($h; -1))) | not)
@@ -205,11 +199,11 @@ diag_missing() {
     | join(" ")'
 }
 
-# diag_card <待发条目 JSON（diag_plan 的 send，每条可带 geo/cfg 分布）> <小时> <ok | 断数来源的显示名，如「GA4」> <下限> <倍数> [recheck]
+# diag_card <待发条目 JSON（diag_plan 的 send，每条可带 geo/cfg 分布）> <小时> <ok | 断数来源的显示名，如「PostHog」> <下限> <倍数> [recheck]
 # → 飞书卡片 JSON（schema 2.0）
 #   第 6 个参数为 recheck = 复判补报卡：<小时> 是上一小时，整点后 5 分钟判定时没到阈值、整点后 1 小时 5 分钟复判才到
 #  （晚到事件）。标题、表头与脚注第一句随之改写，其余版式相同。
-#   geo = [{k1:plat, k2:country, k3:ver, devices, affected}]；cfg = [{k1:source_type, k2:data_id, devices, affected}]
+#   geo = [{k1:plat, k2:''（PostHog Logs 没有国家）, k3:ver, devices, affected}]；cfg = [{k1:source_type, k2:data_id, devices, affected}]
 #   ⛔ 只给分布，不写根因（spec「每小时激增告警」）。「共同点」只是把各签名的分布并起来数，不是结论。
 #   版式（2026-11-27 按读卡顺序重排）：标题带签名数 → 共同点一行 → 一张表（设备 / 账号 / 基线 / 倍数）
 #   → 每个签名一行分布（按「平台 版本」分组）→ 灰字脚注（数字偏低的原因、判定规则、来源）。
@@ -221,14 +215,11 @@ diag_card() {
     | def plat: if . == "IOS" then "iOS" elif . == "ANDROID" then "Android" else . end;
     def ratio: (.devices / ([.baseline, 1] | max)) as $r | if $r >= 10 then ($r | round | tostring) else (($r * 10 | round) / 10 | tostring) end;
     def hm: .[11:13] + ":00";
-    def country: if . == "" then "未知" else . end;
-    # 某签名的分布：取设备数前 6 的「平台 × 国家 × 版本」，按「平台 版本」分组，组按组内最大值排序
+    # 某签名的分布：设备数前 6 的「平台 版本」（PostHog Logs 没有国家，change crash-diag-posthog-only 起不列国家）
     def geo_line:
       ((.geo // []) | sort_by(-.devices) | .[:6]) as $g
       | if ($g | length) == 0 then "分布：无"
-        else ($g | group_by([.k1, .k3]) | sort_by(-(map(.devices) | max))
-              | map((.[0].k1 | plat) + " " + .[0].k3 + "：" + (map((.k2 | country) + " " + (.devices | tostring)) | join(" · ")))
-              | join("｜")) end;
+        else "分布：" + ($g | map((.k1 | plat) + " " + .k3 + " " + (.devices | tostring) + " 台") | join(" · ")) end;
     def cfg_line:
       if (.cfg // []) | length > 0 then
         "策略配置：受影响 " + ((.cfg[0].affected // .devices) | tostring) + " 台里 "
@@ -236,17 +227,16 @@ diag_card() {
         + ([ (.cfg | sort_by(-.devices) | .[:3])[] | .k1 + " " + .k2 + " " + (.devices | tostring) + " 台" ] | join(" · "))
       elif has("cfg") then "策略配置：受影响设备" + (if $re then "该小时" else "本小时" end) + "没有上报"
       else "" end;
-    # 共同点：多个签名时，把分布并起来看（平台、错误码相同就点出来；设备最多的版本、国家）
+    # 共同点：多个签名时，把分布并起来看（平台、错误码相同就点出来；设备最多的版本）
     def common:
       ([ $s[].geo // [] | .[] ]) as $all
       | if ($s | length) < 2 or ($all | length) == 0 then ""
         else ([ $all[].k1 ] | unique) as $ps
         | ([ $s[].code ] | unique) as $cs
         | ($all | group_by(.k3) | map({k: .[0].k3, n: (map(.devices) | add)}) | max_by(.n) | .k) as $v
-        | ($all | group_by(.k2) | map({k: (.[0].k2 | country), n: (map(.devices) | add)}) | max_by(.n) | .k) as $c
         | "共同点：" + ([ (if ($ps | length) == 1 then "都在 " + ($ps[0] | plat) else empty end),
                           (if ($cs | length) == 1 then "都是 " + $cs[0] else empty end),
-                          "设备最多的版本 " + $v + "、国家 " + $c ] | join(" · "))
+                          "设备最多的版本 " + $v ] | join(" · "))
         end;
     ($s | length) as $n
     | {schema: "2.0", config: {width_mode: "fill"},
@@ -277,7 +267,7 @@ diag_card() {
                          else "「本小时」是整点后 5 分钟判定时已入表的量，晚到事件只会让它更大（实测曾只到完整数据的一半）；下一小时会复判一次，补报漏掉的签名" end)
                         + " · 激增 = ≥" + ($min | tostring) + " 台且 ≥" + ($mult | tostring) + "× 前 7 天同小时均值，同一签名 6 小时内只报一次"
                         + (if [ $s[] | select(.users == 0) ] | length > 0 then " · 0 账号 = 这些设备都没登录" else "" end)
-                        + " · 来源：app_diagnostic · api_result（物理请求），GA4 与 PostHog Logs 同一版本取设备多的一边（PostHog 只算 production、无国家）"
+                        + " · 来源：app_diagnostic · api_result（物理请求），PostHog Logs（只算 production）；iOS 2.1.2、Android 2.1.1 之前的旧版本只发 GA4，不在统计内"
                         + " · 只给分布，不判断根因")}}])}}'
 }
 

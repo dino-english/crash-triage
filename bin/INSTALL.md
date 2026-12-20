@@ -11,14 +11,14 @@
 | | L1 每日数据日报 | L2 每周变化播报 |
 |---|---|---|
 | 定时 | 每天 08:30 | 每周一 05:30 |
-| 数据源 | BigQuery（crashlytics / sessions / performance）+ `app_diagnostic`（GA4 + PostHog Logs） | BigQuery（`fetch-snapshot-bq.sh`）+ git 反查 + `app_diagnostic`（GA4 + PostHog Logs） |
+| 数据源 | BigQuery（crashlytics / sessions / performance）+ `app_diagnostic`（PostHog Logs） | BigQuery（`fetch-snapshot-bq.sh`）+ git 反查 + `app_diagnostic`（PostHog Logs） |
 | 用不用模型 | 主口径**不用**（`bq` + `jq` + `lark-cli`）；「MCP 崩溃对照数据」一步经 `claude -p` 调 Firebase MCP，失败只降级（索引页「跟踪中的 issue」缺失） | 数据层**零模型**；分析层 `claude -p`（firebase-crash-triage）写根因分析，失败只降级 |
 | 碰不碰仓库 | 只读 clone（git 反查修复状态） | 只读 clone |
 | 产出 | 群卡片 + 日报 + 索引页（**不含台账**，change `crash-ledger-l2-ownership`） | 周报文档 + 群卡片 + 索引页归档 + **台账同步**（新增性能段、WoW 环比） |
 | 投递 | `bin/deliver.sh`（`lark-cli`，确定性、幂等） | 同左 |
 | 版本口径 | **只统计最新 2 个版本**（按版本号），按版本分列 + 版本间对比 | **主力版本**（近 7 天会话量 top2，复用日报 SQL 换窗口） |
 
-另有 **L0 每小时诊断告警** `bin/diag-hourly.sh`（change `crash-tech-diagnostics`）：每小时 :05 扫 `app_diagnostic` 当天数据（GA4 实时表 + PostHog Logs，两边都取，每个平台 × 版本 × 天取设备多的一边（App 从 iOS 2.1.2 / Android 2.1.1 起改发 PostHog，没合入迁移的分支仍发 GA4）），接口类签名激增时发一张卡（附平台 / 国家 / 版本与策略配置分布，不给根因）。投递目标**只认** `$STATE/local.env` 的 `CRASH_REPORT_DIAG_ALERT_CHAT_ID`，未设置就不投递，⛔ 不回落到上面那个群。L1 / L2 文档里各有一节「技术诊断报错」，与 L0 同一口径。
+另有 **L0 每小时诊断告警** `bin/diag-hourly.sh`（change `crash-tech-diagnostics`）：每小时 :05 扫 `app_diagnostic` 当天数据（12-20 起只取 PostHog Logs，change `crash-diag-posthog-only`：GA4 导出自 2026-12-17 起排除了这个事件；App 从 iOS 2.1.2 / Android 2.1.1 起发 PostHog，更早的旧版本不在统计内），接口类签名激增时发一张卡（附平台 / 版本与策略配置分布，不给根因）。投递目标**只认** `$STATE/local.env` 的 `CRASH_REPORT_DIAG_ALERT_CHAT_ID`，未设置就不投递，⛔ 不回落到上面那个群。L1 / L2 文档里各有一节「技术诊断报错」，与 L0 同一口径。
 
 **三条都不写业务仓库、不 commit、不 push。**
 

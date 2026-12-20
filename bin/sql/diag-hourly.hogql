@@ -1,10 +1,9 @@
--- 技术诊断报错：接口类签名的小时聚合，PostHog Logs 版（diag-hourly.sql 的同口径另一数据源；L0 每小时 + 基线回填共用）。
--- 列与 diag-hourly.sql 完全相同：h（MYT 'YYYY-MM-DD HH'）, plat, ver, target, code, devices, users, events。
+-- 技术诊断报错：接口类签名的小时聚合（PostHog Logs；L0 每小时 + 基线回填共用）。
+-- 列：h（MYT 'YYYY-MM-DD HH'）, plat, ver, target, code, devices, users, events。
 --
--- 占位：{t0} / {t1} = UTC 'YYYY-MM-DD HH:MM:SS'，半开区间，按 UTC 整日给（与 GA4 一张表一个 UTC 日对齐，
---       外壳层按 UTC 日整段 upsert）；{{PH_DIAG_API_PRED}} 同 diag-daily.hogql。
+-- 占位：{t0} / {t1} = UTC 'YYYY-MM-DD HH:MM:SS'，半开区间，按 UTC 整日给（外壳层按 UTC 日整段 upsert、记覆盖）；{{PH_DIAG_API_PRED}} 同 diag-daily.hogql。
 -- 口径注释见 diag-daily.hogql（env=production、firebase_id 去重、失败不采样）。
--- 输出两种行（同 diag-hourly.sql）：报错行与心跳行（code = '__beat__'，events = 该小时全部接口结果事件数，
+-- 输出两种行：报错行与心跳行（code = '__beat__'，events = 该小时全部接口结果事件数，
 --   「数据缺失」只看它；change crash-diag-missing-heartbeat）。
 SELECT h, plat, ver, target, code, devices, users, events FROM (
   SELECT h, plat, ver, target, code,

@@ -1605,7 +1605,7 @@ TIER_N_URGENT=$(( ${TIER_N_URGENT:-0} + $(printf '%s' "$TIER_METRIC" | jq 'lengt
 echo "  三档：🚨 ${TIER_N_URGENT} · ⏳ ${TIER_N_RELEASE:-0} · 👀 ${TIER_N_WATCH:-0}"
 
 # ── 技术诊断报错（change crash-tech-diagnostics）─────────────────────────
-# 前一完整 MYT 日的 app_diagnostic 签名聚合（GA4 + PostHog，每个平台 × 版本 × 天取设备多的一边）；只进文档「五、技术诊断报错」与（激增日 / 取数失败时）卡片一行。
+# 前一完整 MYT 日的 app_diagnostic 签名聚合（2026-12-20 起只取 PostHog；本地 GA4 历史行仍作基线，每个平台 × 版本 × 天取设备多的一边）；只进文档「五、技术诊断报错」与（激增日 / 取数失败时）卡片一行。
 # ⛔ 取数失败不得让日报失败（`|| _drc=$?`，不走 fail），也不得冒充「无报错」：DIAG_OK=0 时文档与卡片都写「取数失败」。
 # ⛔ 原有崩溃 / 性能 / 放量各段零改动：本节的数据只从这里流向它自己的渲染点。
 step "技术诊断报错"
@@ -1614,8 +1614,8 @@ DIAG_OK=0; DIAG_EV='[]'; DIAG_SPIKES='[]'
 # ⚠️ 当日 + 前 7 天的行写文件、走 stdin 喂核心层：约 0.7 MB，作参数传会撞 ARG_MAX（见 core/diag.sh）
 DIAG_ROWS_FILE="$TMP/diag-rows.json"
 _drc=0
-diag_daily_ensure "$DIAG_DAY" 7 60000000000 || _drc=$?   # 7 天回填最多 8 张表 × ~4.3 GB
-# 某个来源当天 0 条诊断事件（心跳，daily-beat.jsonl）、而前 7 天每天都有 = 断数（PostHog 摄入中断时接口照样回 200 + 空结果），⛔ 不冒充「无报错」（design 决策 8）
+diag_daily_ensure "$DIAG_DAY" 7 || _drc=$?
+# PostHog 当天 0 条诊断事件（心跳，daily-beat.jsonl）、而前 7 天每天都有 = 断数（摄入中断时接口照样回 200 + 空结果），⛔ 不冒充「无报错」（design 决策 8）
 if [ "$_drc" -eq 0 ]; then
   _dgap="$(trap - ERR; diag_daily_gaps "$DIAG_DAY" "$DIAG_DAY")" || _drc=$?
   if [ -n "${_dgap:-}" ]; then echo "  ⚠️ 技术诊断：疑似断数（某来源当天 0 条诊断事件而前 7 天每天都有）：${_dgap}"; _drc=3; fi

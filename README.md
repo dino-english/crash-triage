@@ -21,7 +21,7 @@
 ## 2. 数据怎么流
 
 ```
-BigQuery（Firebase 导出）        GA4 / PostHog（app_diagnostic 埋点）      业务仓库 git log
+BigQuery（Firebase 导出）        PostHog Logs（app_diagnostic 埋点）       业务仓库 git log
   crashlytics / sessions /              │                                   │（只读，反查修复提交）
   performance                           │                                   │
         │                               │                                   │

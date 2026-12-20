@@ -465,18 +465,18 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 
 ### 技术诊断报错（2026-11-26，change `crash-tech-diagnostics`）
 
-数据源有两个，**读取时按「平台 × 版本 × 天」二选一**（2026-11-27 起，design 决策 8）：
-- **GA4** `dino-english-497507.analytics_538991439.events_*`，`event_name = 'app_diagnostic'`。
-- **PostHog Logs**（项目 423878，HogQL 表 `logs`，`attributes['event_name'] = 'app_diagnostic'`，只算 `env=production`）。App 从 iOS 2.1.2、Android 2.1.1 起改发 PostHog、GA4 停发（iOS 提交 `2be0e62c2`，2026-11-19）；没合入迁移的开发分支（Android 2.2.0）仍发 GA4。
-  - ⛔ 只查 GA4 的话，iOS 诊断随用户升级归零（11-26：iOS 2.1.2 GA4 设备 1382 台、诊断 0 条），读者会读成「无报错」。业务上天天有的报错突然报 0，先怀疑数据源。
-  - 两边原样存（行带 `src`），读取时 `core/diag.sh` 的 `diag_pick` 对每个平台 × 版本 × 天取设备数多的一边。⛔ 不按版本号划分界（开发分支会两边都看不到），⛔ 不两边相加（QA / 内部包两边都可能有零星数据）。
-  - 断数按来源各判各的（L0 `diag_missing`、L1 / L2 `diag_day_gaps`），要求前 7 天每天都有才算基线。⛔ 两边合起来判，一边中断会被另一边盖住。
+**新数据只取 PostHog Logs**（2026-12-20 起，change `crash-diag-posthog-only`）：GA4 到 BigQuery 的导出设置（`bigQueryLinks` 的 `excludedEvents`）从 2026-12-17 的日表起排除了 `app_diagnostic`（和 `screen_view`），BigQuery 里这个事件恒为 0（F79）。
+- **PostHog Logs**（项目 423878，HogQL 表 `logs`，`attributes['event_name'] = 'app_diagnostic'`，只算 `env=production`）。App 从 iOS 2.1.2、Android 2.1.1 起改发 PostHog（iOS 提交 `2be0e62c2`，2026-11-19）；更早的旧版本只发 GA4，12-17 起不在统计内。
+- **GA4** `dino-english-497507.analytics_538991439.events_*` 只剩本地历史行（`src=ga4` 或没有 `src`，12-16 及以前），不再取新数据。
+  - ⛔ 只查 GA4 的话，iOS 诊断随用户升级归零（11-26：iOS 2.1.2 GA4 设备 1382 台、诊断 0 条），读者会读成「无报错」。业务上天天有的报错突然报 0，先怀疑数据源（F75、F79）。
+  - 读取时 `core/diag.sh` 的 `diag_pick` 对每个平台 × 版本 × 天取设备数多的一边，GA4 历史行照样参与（作基线）。⛔ 不两边相加（QA / 内部包两边都可能有零星数据）。
+  - 断数只判 PostHog（L0 `diag_missing`、L1 / L2 `diag_day_gaps`），要求前 7 天每天都有才算基线。GA4 历史心跳行不参与：导出排除后 GA4 一侧恒为 0，判它就天天报断数（F79）。
   - L0 的断数看**心跳行**（该来源该小时全部接口结果事件数，成功 + 失败），⛔ 不看报错行：没人报错不等于数据没来（F77）。L1 / L2 的日级断数同理，看 `daily-beat.jsonl`（该来源该日全部 `app_diagnostic` 事件数，取过的日都有一行、0 条写 0）。
-  - 口径对齐：PostHog 的 `firebase_id` 就是 GA4 的 `user_pseudo_id`，`uid` 对应 `user_id`；`code` 同为 `http_401` 形态；失败记录不采样。PostHog Logs **没有国家**，L0 卡片的国家显示「未知」。
+  - 口径对齐：PostHog 的 `firebase_id` 就是 GA4 的 `user_pseudo_id`，`uid` 对应 `user_id`；`code` 同为 `http_401` 形态；失败记录不采样。PostHog Logs **没有国家**，L0 卡片的分布只到平台 × 版本（12-20 起不再列国家）。
   - ⛔ PostHog 查询接口：不写 LIMIT 只回 100 行；LIMIT 再大也悄悄截到 50000 行，而且 `hasMore` 是 null（F74）。
   - 凭据 `CRASH_REPORT_POSTHOG_API_KEY`（`$STATE/local.env`，support 那把只读 Personal API Key），经 `curl -K -` 从 stdin 传。PostHog 查询不计费。
 
-L0（每小时告警）、L1、L2 同一口径。接口类谓词有两种方言：`bin/lib/bq.sh` 的 `SQL_DIAG_API_PRED`（GA4）和 `bin/lib/posthog.sh` 的 `PH_DIAG_API_PRED`（HogQL），⛔ 改一处必须改另一处。
+L0（每小时告警）、L1、L2 同一口径。接口类谓词只有 `bin/lib/posthog.sh` 的 `PH_DIAG_API_PRED`（HogQL）一份；GA4 方言的 `SQL_DIAG_API_PRED` 12-20 随 GA4 取数一起删掉。
 
 - **两类签名**：
   - 接口类 = `diagnostic_id = 'api_result'` 的 `target × code`，排除 2xx 与空 `code`。
@@ -489,11 +489,7 @@ L0（每小时告警）、L1、L2 同一口径。接口类谓词有两种方言�
 - ⛔ **spec 口径看不见传输层失败**：Android `dns_failed` / `timeout`（`code` 为空，单日 1861 / 429 台）、iOS 不带 code 的 401、`http_200 + decode_failed` 都不在接口类里。
   - 回测过「把 reason 当错误码」的口径 B：每天命中超过 1 次，被否决（design 决策 1）。
   - 要监控传输层失败需要另开 change、单独定基线。
-- **时区与表**：GA4 property 时区是 **UTC**，表在 UTC 0 点（= MYT 08:00）切分，MYT 的一天横跨两张表。每行只取「事件时间所在 UTC 日 = 表日期」的事件，按 MYT 归桶。被这条过滤丢掉的是越过次日 0 点的晚到事件，实测可以忽略：11-22～11-25 四张表共 1748 万条 `app_diagnostic` 中只有 39 条（2026-11-26，0.46 GB 只读两列）。
-  - ⚠️ 日表生成后，同一天的 intraday 表约滞后一天才删，两张几乎一样。⛔ 同一 UTC 日只能读一张（日表优先）：都读会重复计数，扫描量也翻倍。
-  - 选表靠查 `__TABLES__` 元数据（0 字节），规则在 `core/diag.sh` 的 `diag_pick_suffix`。
-- ⛔ **`bq query` 默认只返回 100 行且不报错**。诊断查询必须带 `BQ_MAX_ROWS`（bqq 透传 `--max_rows`）。2026-11-26 回填验收时两次都「写入 100 行」才发现。
-  - L1 / L2 现有查询在生产上已核过，没有被截断（2026-11-26，见 F70）。
+- **时区**：取数按 UTC 日（= MYT 08:00 切分），MYT 的一天横跨两个 UTC 日，按事件时间归到 MYT 的桶。12-20 前 GA4 取数的坑（日表与 intraday 同一 UTC 日只读一张、`bq query` 默认只回 100 行）随代码删掉，要查看 git 历史里 `crash-diag-posthog-only` 之前的本节。
 - **激增判定**（`core/diag.sh`，纯函数，小时级与日级共用 `diag_eval` 一份实现）：
   - 小时级（L0）：≥10 台设备且 ≥4× **前 7 天同一小时**均值，同一签名 6 小时去重。
   - **复判上一小时**（change `crash-diag-recheck-prev-hour`）：hh:05 只看到约一半的事件（11-26 20 点实时 1 个签名、完整数据 3 个）。每次运行判完本小时，再用整天重取后的数据复判上一小时，同一判据与去重；复判时才达到阈值的签名另发「复判补报」卡，两小时都待发的只进本小时卡（写「从 上一小时 起持续」）。复判本身不另取数；补报时多一次分布查询，判定 MYT 08 点那次要把前一个 UTC 日重取一次。复判的去重按被复判那一小时结束的时刻算：实时被 6 小时去重压下的签名不借复判补发。先发本小时卡再做复判卡，复判一侧失败不连累实时卡。

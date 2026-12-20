@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2034  # AUDIT_FILE / ALERT_* / BQ_MAX_ROWS / LK 由 source 进来的 lib.sh、common.sh、bq.sh、lark.sh 读取
+# shellcheck disable=SC2034  # AUDIT_FILE / ALERT_* / LK 由 source 进来的 lib.sh、common.sh、lark.sh 读取
 # L0 每小时技术诊断告警（change crash-tech-diagnostics）：app_diagnostic 接口类签名激增 → 飞书卡片。
-# 两个数据源（design 决策 8）：GA4 与 PostHog Logs 两边原样取、行带 src、各记各的覆盖；
-# 判定前按「平台 × 版本 × 天」二选一（core diag_pick，取设备多的一边，不相加）；断数按来源各判各的（core diag_missing）。
+# 数据源只有 PostHog Logs（change crash-diag-posthog-only，2026-12-20）：GA4 导出自 2026-12-17 的日表起排除了 app_diagnostic，
+# 不再查 GA4。本地留着的 GA4 历史行（src=ga4 或没有 src）仍作基线：判定前按「平台 × 版本 × 天」二选一
+#（core diag_pick，取设备多的一边，不相加）；断数只判 PostHog（core diag_missing）。
 #
 # 每次运行判定「上一个完整 MYT 小时」，并复判再往前一小时（晚到事件：hh:05 实测只到完整数据的一半，2026-11-27）：
-#   取数（该小时所在 UTC 日：GA4 那张表 + PostHog 同一 UTC 日，整天重取、按来源按小时 upsert 进本地聚合；
+#   取数（该小时所在 UTC 日的 PostHog，整天重取、按小时 upsert 进本地聚合；
 #         复判的小时在前一个 UTC 日时（判定 MYT 08 点那次）把那天也重取一次）
 #   → 基线不足先回填 → 签名级激增判定（本小时 + 复判上一小时）→ 去重 → 命中则取分布、发卡
 #  （复判新命中的签名另发一张「复判补报」卡）→ 写去重状态。
 #
 # 运行数据只在 $STATE/diag/（spec：L0 ⛔ 不碰 L1 / L2 的文档、索引页、台账与基准文件）：
-#   hourly.jsonl    小时聚合（diag-hourly.sql 的报错行：签名 × 平台 × 版本，保留 DIAG_KEEP_DAYS 天）
+#   hourly.jsonl    小时聚合（diag-hourly.hogql 的报错行：签名 × 平台 × 版本，保留 DIAG_KEEP_DAYS 天）
 #   beat.jsonl      心跳行 {h, src, events}：该来源该小时全部接口结果事件数（成功 + 失败），只供断数判定；
 #                   同一次查询取回、同样的 upsert 与保留期。单独一个文件：旧版本代码不认识这种行，回退后不受影响
-#   coverage.json   GA4 一侧：各 UTC 日取自哪张表、何时取的、带不带心跳行（判定「历史是否完整」，见 core diag_need_dates）
-#   coverage-posthog.json  PostHog 一侧：各 UTC 日何时取的（src 记 "posthog"，按 intraday 同一规则判完整）
+#   coverage-posthog.json  各 UTC 日何时取的、带不带心跳行（src 记 "posthog"，判定「历史是否完整」，见 core diag_need_dates）
+#   （coverage.json 是 GA4 一侧的旧覆盖记录，2026-12-20 起不再读写，留着无害）
 #   alerted.json    去重状态 {签名: {sent, first, last}}
 #   hits.jsonl      每次激增 / 数据缺失的记录（首周观察项 2026-12-04 汇总用）
 #   last-eval.json  最近一次判定的全部签名；last-card.json 最近一次渲染的卡片
@@ -52,7 +53,6 @@ AUDIT_FILE="$STATE/audit/diag-$RUN_ID.events.jsonl"
 SQL_DIR="${SQL_DIR:-$ROOT/bin/sql}"
 HOURLY="$DIAG_DIR/hourly.jsonl"
 BEAT="$DIAG_DIR/beat.jsonl"
-COVERAGE="$DIAG_DIR/coverage.json"
 COVERAGE_PH="$DIAG_DIR/coverage-posthog.json"
 DIAG_STATE_FILE="$DIAG_DIR/alerted.json"   # ⛔ 不能叫 ALERTED：common.sh 的 ALERTED=0 是告警去重标志，会把路径盖成「0」
 HITS="$DIAG_DIR/hits.jsonl"
@@ -63,12 +63,6 @@ DIAG_MIN="${CRASH_REPORT_DIAG_MIN:-10}"        # 签名级受影响设备下限
 DIAG_MULT="${CRASH_REPORT_DIAG_MULT:-4}"       # 对前 7 天同小时均值的倍数
 DIAG_WINDOW=21600                              # 同一签名 6 小时内只发一次（秒）
 DIAG_KEEP_DAYS=15                              # 本地小时聚合保留天数（基线只要 7 天，多留一周排障）
-# 单条查询计费上限（BQ_MAX_BYTES，bqq 透传 --maximum_bytes_billed）：超了 BigQuery 拒绝执行、不计费。
-# 实测单张日表 0.7～4.3 GB（2026-11 量级）；回填一次最多 8 张。
-DIAG_MAX_BYTES_ONE=10000000000                 # 10 GB：当天一张表 / 分布查询
-DIAG_MAX_BYTES_BACKFILL=40000000000            # 40 GB：回填 7 天
-# ⛔ bq query 默认只返回 100 行且不报错；小时聚合一天上百行、回填 7 天上千行
-BQ_MAX_ROWS=1000000
 
 exec > >(tee -a "$LOG") 2>&1
 echo "=== L0 技术诊断告警 ${TS} ==="
@@ -86,8 +80,6 @@ ALERT_TO="$DIAG_TO"
 # shellcheck disable=SC1091
 . "$ROOT/bin/lib.sh"
 # shellcheck disable=SC1091
-. "$ROOT/bin/lib/bq.sh" || exit 1
-# shellcheck disable=SC1091
 . "$ROOT/bin/lib/query.sh"
 # shellcheck disable=SC1091
 . "$ROOT/bin/lib/posthog.sh"
@@ -95,10 +87,9 @@ ALERT_TO="$DIAG_TO"
 . "$ROOT/bin/lib/core/diag.sh" || { echo "❌ 核心层缺失：bin/lib/core/diag.sh" >&2; exit 1; }
 set -o errtrace
 trap 'on_err' ERR
-bq_init
 _lock_mine=0
 # ⛔ 完成哨兵：bash 3.2 下 set -u 失败进 EXIT trap 时 $? 已是 0（CLAUDE.md），只能靠哨兵判成败
-trap 'rm -f "$BQ_SQLTMP" "$DIAG_DIR/.rows.$$.json" "$DIAG_DIR/.rows.$$.json.b" "$DIAG_DIR/.rows.$$.json.b.r" "$DIAG_DIR/.ph.$$.json.b" "$BEAT.tmp.$$" "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json" "$DIAG_DIR/.ph.$$.json.r" "$HOURLY.tmp.$$" "$COVERAGE.tmp.$$" "$COVERAGE_PH.tmp.$$" "$DIAG_STATE_FILE.tmp.$$"; [ "$_lock_mine" = 1 ] && rm -rf "$LOCK"; [ "${RUN_COMPLETED:-0}" = 1 ] || exit 1' EXIT
+trap 'rm -f "$DIAG_DIR/.ph.$$.json.b" "$BEAT.tmp.$$" "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json" "$DIAG_DIR/.ph.$$.json.r" "$HOURLY.tmp.$$" "$COVERAGE_PH.tmp.$$" "$DIAG_STATE_FILE.tmp.$$"; [ "$_lock_mine" = 1 ] && rm -rf "$LOCK"; [ "${RUN_COMPLETED:-0}" = 1 ] || exit 1' EXIT
 audit run.start "" "$(jq -cn --arg to "${DIAG_TO:+set}" '{to:$to}')"
 
 # ── 并发锁：上一轮还在跑（bq 慢）就让位，下一小时整天重取会补上 ──────────
@@ -136,47 +127,12 @@ P_DAY="$(utc_day "$P_EPOCH")"
 echo "  判定小时 ${HOUR}:00 MYT（UTC 日 ${H_DAY}）· 阈值 ≥${DIAG_MIN} 台且 ≥${DIAG_MULT}× · 投递目标 ${DIAG_TO:-未设置}"
 
 # ── 取数：按 UTC 日整天重取，upsert 进本地聚合 ─────────────────
-# 查询结果里 code = '__beat__' 的是心跳行（diag-hourly.sql / .hogql）：取数后立刻分开，报错行进 hourly.jsonl，
+# 查询结果里 code = '__beat__' 的是心跳行（diag-hourly.hogql）：取数后立刻分开，报错行进 hourly.jsonl，
 # 心跳行改成 {h, src, events} 进 beat.jsonl，同一套 upsert 与保留期。⛔ 心跳行不进签名判定。
 _JQ_SIG='[ .[] | select(.code != "__beat__") | . + {src: $src} ]'
 _JQ_BEAT='[ .[] | select(.code == "__beat__") | {h, src: $src, events} ]'
-# $1=计费上限 $2..=UTC 日期 YYYYMMDD
-fetch_days() {
-  local max="$1"; shift
-  local d ids="" sufs="" tables rows _rc=0 srcs="{}"
-  for d in "$@"; do ids="${ids:+$ids,}'events_$d','events_intraday_$d'"; done
-  # ⚠️ `$( )` 内先 `trap - ERR`：否则 bqq 失败时子 shell 里的 on_err 抢先发一张泛化失败卡，
-  #    下面 fail 的具体原因就被告警去重压掉了（审查 G6）
-  tables="$(trap - ERR; BQ_MAX_BYTES="$DIAG_MAX_BYTES_ONE" BQ_MAX_ROWS=1000 bqq csv "$(q_render diag-tables.sql TABLE_IDS="$ids")")" || _rc=$?
-  [ "$_rc" -eq 0 ] || fail "查 GA4 表元数据失败（rc=${_rc}）"
-  for d in "$@"; do
-    local suf
-    suf="$(diag_pick_suffix "$tables" "$d")"
-    [ -n "$suf" ] || fail "GA4 表不存在：events_$d 与 events_intraday_$d 都没有"
-    sufs="${sufs:+$sufs,}'$suf'"
-    case "$suf" in (intraday_*) srcs="$(jq -c --arg d "$d" '.[$d] = "intraday"' <<<"$srcs")" ;;
-                   (*)          srcs="$(jq -c --arg d "$d" '.[$d] = "daily"' <<<"$srcs")" ;; esac
-  done
-  echo "  取数：${sufs}"
-  rows="$(trap - ERR; BQ_MAX_BYTES="$max" bqq json "$(q_render diag-hourly.sql SUFFIXES="$sufs" DIAG_API_PRED="$SQL_DIAG_API_PRED")")" || _rc=$?
-  [ "$_rc" -eq 0 ] || fail "取小时聚合失败（rc=${_rc}，表 ${sufs}）"
-  # bq 的 json 输出把数字给成字符串；空结果是 [] 或空串
-  # ⚠️ 行数据走文件（--slurpfile），不作 --argjson 参数：回填 7 天上千行，作参数会撞 ARG_MAX
-  local rowsf="$DIAG_DIR/.rows.$$.json"
-  printf '%s' "${rows:-[]}" | jq -c '[ .[] | .devices |= tonumber | .users |= tonumber | .events |= tonumber ]' \
-    > "$rowsf.b" || fail "小时聚合结果不是合法 JSON"
-  jq -c --arg src ga4 "$_JQ_SIG" "$rowsf.b" > "$rowsf" || fail "小时聚合结果不是合法 JSON"
-  jq -c --arg src ga4 "$_JQ_BEAT" "$rowsf.b" > "$rowsf.b.r" && mv "$rowsf.b.r" "$rowsf.b" || fail "小时聚合结果不是合法 JSON"
-  upsert_hourly "$HOURLY" ga4 "$rowsf" "$@"
-  upsert_hourly "$BEAT" ga4 "$rowsf.b" "$@"
-  write_coverage "$COVERAGE" "$srcs"
-  local nrows; nrows="$(jq length "$rowsf")"
-  rm -f "$rowsf" "$rowsf.b"
-  audit fetch "取数" "$(jq -cn --arg s "$sufs" --argjson n "$nrows" '{suffixes:$s,rows:$n}')"
-  echo "  写入 ${nrows} 行（GA4）"
-}
 
-# PostHog 一侧：$@=UTC 日期 YYYYMMDD。一条 HogQL 查最早到最晚那一天（不计费），只把列出的日 upsert 进本地。
+# 取 PostHog：$@=UTC 日期 YYYYMMDD。一条 HogQL 查最早到最晚那一天（不计费），只把列出的日 upsert 进本地。
 fetch_days_ph() {
   local d lo hi srcs="{}" v="$DIAG_DIR/.phv.$$.json" f="$DIAG_DIR/.ph.$$.json"
   lo="$(printf '%s\n' "$@" | sort | head -1)"; hi="$(printf '%s\n' "$@" | sort | tail -1)"
@@ -195,8 +151,8 @@ fetch_days_ph() {
   echo "  写入 ${nrows} 行（PostHog，UTC ${lo} ～ ${hi}）"
 }
 
-# upsert_hourly <本地文件（hourly.jsonl / beat.jsonl）> <ga4|posthog> <行文件> <UTC 日…>：该来源在这些 UTC 日对应的 MYT 小时整段替换
-#（UTC D 日 = MYT D 08 时 ～ D+1 07 时）；⛔ 只换同一来源的行，另一来源原样保留；超过保留期的丢掉。
+# upsert_hourly <本地文件（hourly.jsonl / beat.jsonl）> <posthog> <行文件> <UTC 日…>：该来源在这些 UTC 日对应的 MYT 小时整段替换
+#（UTC D 日 = MYT D 08 时 ～ D+1 07 时）；⛔ 只换同一来源的行，GA4 历史行原样保留到出保留期；超过保留期的丢掉。
 # 新行里不在这些 UTC 日的（PostHog 按最早～最晚整段查，中间可能夹着不用补的日）丢掉，不覆盖已有的。
 # 保留期按**判定小时**往回算，不按真实当前时间：回放旧小时（CRASH_REPORT_DIAG_HOUR）时基线不被删掉
 upsert_hourly() {
@@ -227,11 +183,8 @@ write_coverage() {
 _beat_lost=0; [ -s "$BEAT" ] || _beat_lost=1
 
 step "取当前小时所在 UTC 日"
-fetch_days "$DIAG_MAX_BYTES_ONE" "$H_DAY"
 if [ "$P_DAY" != "$H_DAY" ]; then
   # 判定 MYT 08 点那次（09:05 运行）：复判的 07 点在前一个 UTC 日，那天上次是 08:05 取的、缺晚到事件 → 再取一次
-  #（每天一次，多扫一张日表）
-  fetch_days "$DIAG_MAX_BYTES_ONE" "$P_DAY"
   fetch_days_ph "$P_DAY" "$H_DAY"
 else
   fetch_days_ph "$H_DAY"
@@ -247,23 +200,15 @@ cov_for_need() {
   if [ "$_beat_lost" = 1 ]; then jq -c 'map_values(del(.beat))' "$1"; else cat "$1"; fi
 }
 [ "$_beat_lost" = 0 ] || echo "  心跳文件 beat.jsonl 不存在或为空 → 前 7 天按没取过处理"
-_missing="$(cov_for_need "$COVERAGE")"; _missing="$(diag_need_dates "$_missing" "$_need_days")"
 _missing_ph="$(cov_for_need "$COVERAGE_PH")"; _missing_ph="$(diag_need_dates "$_missing_ph" "$_need_days")"
-if [ -n "$_missing" ]; then
-  echo "  本地基线（GA4）缺 UTC 日：${_missing} → 回填（⛔ 不当作基线为 0）"
-  # shellcheck disable=SC2086
-  fetch_days "$DIAG_MAX_BYTES_BACKFILL" $_missing
-fi
 if [ -n "$_missing_ph" ]; then
   echo "  本地基线（PostHog）缺 UTC 日：${_missing_ph} → 回填（⛔ 不当作基线为 0）"
   # shellcheck disable=SC2086
   fetch_days_ph $_missing_ph
-fi
-if [ -n "$_missing$_missing_ph" ]; then
-  _still="$(diag_need_dates "$(cat "$COVERAGE")" "$_need_days") $(diag_need_dates "$(cat "$COVERAGE_PH")" "$_need_days")"
+  _still="$(diag_need_dates "$(cat "$COVERAGE_PH")" "$_need_days")"
   [ -z "${_still// /}" ] || fail "回填后基线仍不完整：${_still}"
 else
-  echo "  前 7 天同小时基线完整（GA4 与 PostHog）"
+  echo "  前 7 天同小时基线完整（PostHog）"
 fi
 
 step "判定"
@@ -280,15 +225,15 @@ win_rows() {
 _win="$(win_rows "$HOUR" "$HOURLY" | diag_pick h)"
 _cur="$(jq -c --arg h "$HOUR" '[ .[] | select(.h == $h) ]' <<<"$_win")"
 _ev="$(diag_evaluate "$_cur" "$_win" "$HOUR" "$DIAG_MIN" "$DIAG_MULT")"
-# 「数据缺失」按来源各判各的（design 决策 8，core diag_missing）：⛔ 两边合起来判，GA4 导出中断会被 PostHog 的行盖住；
-# 判据要求前 7 天同小时**每天**都有行——量小的一边（刚放量的 PostHog、用户迁走后的 GA4）夜里两小时为 0 是常态，不能报。
-# ⛔ 只看心跳行（全部接口结果事件），不看报错行：报错行为 0 可能只是这两小时没人报错（2026-12-02 11 点误报：
-#    GA4 当时每小时约 80 条接口结果事件、报错 0 条，被判成断数；change crash-diag-missing-heartbeat）。
+# 「数据缺失」只判 PostHog（core diag_missing；change crash-diag-posthog-only）：GA4 历史心跳行不参与。
+# 判据要求前 7 天同小时**每天**都有行——量小的时段夜里两小时为 0 是常态，不能报。
+# ⛔ 只看心跳行（全部接口结果事件），不看报错行：报错行为 0 可能只是这两小时没人报错（2026-12-02 11 点误报，
+#    change crash-diag-missing-heartbeat）。
 _miss_src="$(diag_missing "$(win_rows "$HOUR" "$BEAT")" "$HOUR")"
 _miss=ok; _miss_label=""
 if [ -n "$_miss_src" ]; then
   _miss=missing
-  _miss_label="$(printf '%s' "$_miss_src" | sed -e 's/posthog/PostHog/' -e 's/ga4/GA4/' -e 's/ /、/g')"
+  _miss_label="PostHog"
 fi
 printf '%s\n' "$_ev" > "$DIAG_DIR/last-eval.json"   # 本小时全部签名的判定（排障 / 回填验收用）
 # 判定时刻的计数留档（审查 G3）：hh:05 判的是「当时进表的量」，晚到事件可能让它低于事后完整值。
@@ -341,27 +286,16 @@ fi
 # attach_breakdown <小时> <小时起 epoch> <待发 JSON>：取该小时这批签名的分布，结果放进全局 _bd_out（带 geo / cfg）。
 # ⚠️ 不写成 $( ) 返回：里面的 fail 在子 shell 里退出，外层赋值失败会再触发 on_err 叠一张泛化失败卡（F72）
 attach_breakdown() {
-  local hour="$1" t0="$2" send="$3" keys suf bd _rc=0
-  # ⚠️ 签名来自数据：用 jq 的 @json 生成双引号字面量（\" \\ \uXXXX 都是 BigQuery 认的转义），不手拼引号
-  keys="$(jq -r '[ .[].sig | @json ] | join(",")' <<<"$send")"
-  suf="$(jq -r --arg d "$(utc_day "$t0")" 'if .[$d].src == "daily" then $d else "intraday_" + $d end' "$COVERAGE")"
-  bd="$(trap - ERR; BQ_MAX_BYTES="$DIAG_MAX_BYTES_ONE" bqq json "$(q_render diag-breakdown.sql SUFFIXES="'$suf'" HOUR="$hour" SIG_KEYS="$keys")")" || _rc=$?
-  [ "$_rc" -eq 0 ] || fail "取分布失败（rc=${_rc}，${hour}:00）"
-  # PostHog 一侧同一小时同一批签名（签名来自数据，⛔ 只走 values 占位，不拼进查询文本）
+  local hour="$1" t0="$2" send="$3"
+  # 签名来自数据，⛔ 只走 values 占位，不拼进查询文本
   jq -n --arg a "$(date -u -r "$t0" '+%Y-%m-%d %H:%M:%S')" --arg b "$(date -u -r $((t0 + 3600)) '+%Y-%m-%d %H:%M:%S')" \
         --argjson s "$(jq -c '[.[].sig]' <<<"$send")" '{t0: $a, t1: $b, sigs: $s}' > "$DIAG_DIR/.phv.$$.json"
   ph_query diag-breakdown.hogql "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json" || fail "取 PostHog 分布失败（${hour}:00）"
-  # 两边合并：affected 是各来源各自的受影响设备数，按签名两边相加（每个版本只在一边，不重复）
-  bd="$(jq -c --argjson g "${bd:-[]}" '
-    ([ $g[] | . + {src: "ga4"} ] + [ .[] | . + {src: "posthog"} ])
-    | map(.devices |= tonumber | .affected |= tonumber)
-    | (group_by(.sig) | map({key: .[0].sig, value: (group_by(.src) | map(.[0].affected) | add)}) | from_entries) as $aff
-    | map(.affected = $aff[.sig] | del(.src))' "$DIAG_DIR/.ph.$$.json")"
-  rm -f "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json"
-  _bd_out="$(jq -c --argjson bd "${bd:-[]}" '
-    ($bd | map(.devices |= tonumber | .affected |= tonumber)) as $b
+  _bd_out="$(jq -c --slurpfile bd "$DIAG_DIR/.ph.$$.json" '
+    ($bd[0] | map(.devices |= tonumber | .affected |= tonumber)) as $b
     | map(. as $x | . + {geo: [ $b[] | select(.dim == "geo" and .sig == $x.sig) ],
                          cfg: [ $b[] | select(.dim == "cfg" and .sig == $x.sig) ]})' <<<"$send")"
+  rm -f "$DIAG_DIR/.phv.$$.json" "$DIAG_DIR/.ph.$$.json"
 }
 
 # deliver_card <卡片 JSON> <幂等键种子>：发一张卡，message_id 放进全局 _mid；失败 fail（同 attach_breakdown，不走 $( )）
@@ -393,7 +327,7 @@ _has_main=0
 if [ "$_n_send" -gt 0 ] || [ "$_miss_send" = send ]; then _has_main=1; fi
 if [ "$_has_main" = 1 ] || [ "$_n_psend" -gt 0 ]; then
   if [ -z "$DIAG_TO" ]; then
-    # 没有投递目标就不取分布：卡片发不出去，白扫一张表（~3 GB）
+    # 没有投递目标就不取分布：卡片发不出去，白查一次 PostHog
     step "投递"
     _written=""
     if [ "$_has_main" = 1 ]; then render_main; _written="last-card.json"; fi

@@ -92,41 +92,42 @@ _d_s5='{"/x × http_409":{"sent":null,"first":"2026-11-26 21","last":"2026-11-26
 assert_eq "2026-11-20 10	2026-11-26 21	2026-11-26 21" "$(diag_plan "$_d_s5" "$_d_ev1" "2026-11-20 10" $_D_T0 21600 | jq -r '[.send[0].first, .state["/x × http_409"].first, .state["/x × http_409"].last] | @tsv')" \
   "回放旧小时：卡片 first = 该小时，状态 first / last 不变"
 
-# ── diag_pick_suffix ──
-assert_eq "20261125" "$(diag_pick_suffix $'events_20261125\nevents_intraday_20261125\nevents_intraday_20261126' 20261125)" "日表与 intraday 并存 → 取日表"
-assert_eq "intraday_20261126" "$(diag_pick_suffix $'events_20261125\nevents_intraday_20261126' 20261126)" "只有 intraday → 取 intraday"
-assert_eq "" "$(diag_pick_suffix $'events_20261125' 20261127)" "都不存在 → 空串（调用方判失败）"
-
-# ── diag_missing ──（按来源各判各的，前 7 天同小时每天都有才算基线；返回断数的来源，空串 = 正常）
-_d_rows="$(for k in 1 2 3 4 5 6 7; do printf '{"h":"2026-11-%02d 17","devices":3}\n' $((23 - k)); done | jq -sc '. + [{"h":"2026-11-23 15","devices":5}]')"
-assert_eq "ga4" "$(diag_missing "$_d_rows" "2026-11-23 17")" "GA4：本小时与上一小时都无数据、前 7 天同小时每天都有 → 断数（没有 src 的旧行按 ga4 算）"
-assert_eq "" "$(diag_missing "$(printf '%s' "$_d_rows" | jq -c '. + [{"h":"2026-11-23 16","devices":1}]')" "2026-11-23 17")" "上一小时有数据 → 不算缺失（只缺一小时不报）"
+# ── diag_missing ──（只判 PostHog，前 7 天同小时每天都有才算基线；返回 "posthog" 或空串 = 正常）
+_d_ga4="$(for k in 1 2 3 4 5 6 7; do printf '{"h":"2026-11-%02d 17","devices":3}\n' $((23 - k)); done | jq -sc '. + [{"h":"2026-11-23 15","devices":5}]')"
+_d_rows="$(printf '%s' "$_d_ga4" | jq -c 'map(. + {src:"posthog"})')"
+assert_eq "posthog" "$(diag_missing "$_d_rows" "2026-11-23 17")" "PostHog：本小时与上一小时都无数据、前 7 天同小时每天都有 → 断数"
+assert_eq "" "$(diag_missing "$_d_ga4" "2026-11-23 17")" \
+  "GA4 历史心跳（没有 src 的旧行按 ga4 算）同样断了 → 不报（GA4 导出已排除 app_diagnostic；改回两边都判则变红）"
+assert_eq "" "$(diag_missing "$(printf '%s' "$_d_ga4" | jq -c 'map(. + {src:"ga4"})')" "2026-11-23 17")" "src 写明 ga4 的历史心跳断了 → 不报"
+assert_eq "" "$(diag_missing "$(printf '%s' "$_d_rows" | jq -c '. + [{"h":"2026-11-23 16","devices":1,"src":"posthog"}]')" "2026-11-23 17")" "上一小时有数据 → 不算缺失（只缺一小时不报）"
 assert_eq "" "$(diag_missing '[]' "2026-11-23 17")" "前 7 天同小时也没有（冷启动）→ 不报缺失"
 assert_eq "" "$(diag_missing "$(printf '%s' "$_d_rows" | jq -c 'del(.[3])')" "2026-11-23 17")" \
   "前 7 天只有 6 天有（量小的来源夜里常空）→ 不报（改回「任一天有」则变红，审查 #3）"
-_d_ph="$(printf '%s' "$_d_rows" | jq -c 'map(. + {src:"posthog"}) + [{"h":"2026-11-23 17","devices":40}]')"
+_d_ph="$(printf '%s' "$_d_rows" | jq -c '. + [{"h":"2026-11-23 17","devices":40}]')"
 assert_eq "posthog" "$(diag_missing "$_d_ph" "2026-11-23 17")" \
-  "PostHog 断、GA4 这一小时有 40 台 → 只报 PostHog（两边合起来判就被 GA4 盖住，变红）"
-assert_eq "ga4 posthog" "$(diag_missing "$(printf '%s' "$_d_rows" | jq -c '. + map(. + {src:"posthog"})')" "2026-11-23 17")" "两边都断 → 两边都报"
+  "PostHog 断、GA4 这一小时有 40 台 → 照报 PostHog（两边合起来判就被 GA4 盖住，变红）"
+assert_eq "posthog" "$(diag_missing "$(printf '%s' "$_d_ga4" | jq -c '. + map(. + {src:"posthog"})')" "2026-11-23 17")" "两边都断 → 只报 PostHog"
 
 # ── diag_card ──
 _d_send='[{"sig":"/x × http_409","target":"/x","code":"http_409","devices":35,"users":32,"events":392,"baseline":2.6,"first":"2026-11-23 17",
-  "geo":[{"k1":"IOS","k2":"Saudi Arabia","k3":"2.1.1","devices":14,"affected":35},{"k1":"ANDROID","k2":"South Korea","k3":"2.1.0","devices":11,"affected":35}],
+  "geo":[{"k1":"IOS","k2":"","k3":"2.1.1","devices":14,"affected":35},{"k1":"ANDROID","k2":"","k3":"2.1.0","devices":11,"affected":35}],
   "cfg":[{"k1":"experiment","k2":"2124743975533666306","devices":18,"affected":35},{"k1":"direct","k2":"190101","devices":3,"affected":35}]}]'
 _d_card="$(diag_card "$_d_send" "2026-11-23 18" ok 10 4)"
 _d_txt="$(printf '%s' "$_d_card" | jq -r '[.. | .content? // empty] | join("\n")')"
-# spec「每小时激增告警」必含：签名、设备 / 用户数与基线、首次激增时刻、平台 × 版本 × 国家、策略配置分布；不给根因
+# spec「每小时激增告警」必含：签名、设备 / 用户数与基线、首次激增时刻、平台 × 版本、策略配置分布、来源；不给根因
 for _d_need in "2026-11-23 18:00" "/x × http_409" "**35 台** · 32 账号" "| 2.6 |" "13×" "从 17:00 起持续" \
-               "iOS 2.1.1：Saudi Arabia 14" "Android 2.1.0：South Korea 11" "受影响 35 台里" "experiment 2124743975533666306 18 台" "不判断根因"; do
+               "分布：iOS 2.1.1 14 台 · Android 2.1.0 11 台" "受影响 35 台里" "experiment 2124743975533666306 18 台" "不判断根因" \
+               "来源：app_diagnostic · api_result（物理请求），PostHog Logs（只算 production）"; do
   assert_eq "1" "$(printf '%s' "$_d_txt" | grep -cF "$_d_need" | tr -d ' ' | sed 's/^[1-9][0-9]*$/1/')" "卡片含「${_d_need}」"
 done
 assert_eq "0" "$(printf '%s' "$_d_txt" | grep -cE '根因：|原因是|导致' || true)" "卡片不写根因结论"
+assert_eq "0" "$(printf '%s' "$_d_txt" | grep -cE '国家|未知|GA4 与' || true)" "分布不列国家（PostHog Logs 没有），来源不再写 GA4 二选一"
 assert_eq "0" "$(printf '%s' "$_d_txt" | grep -c '共同点' || true)" "只有 1 个签名时不写「共同点」"
 assert_eq "0" "$(printf '%s' "$_d_txt" | grep -c '0 账号 =' || true)" "没有 0 账号的签名就不写那句解释"
 _d_send2="$(printf '%s' "$_d_send" | jq -c '. + [{"sig":"/y × http_409","target":"/y","code":"http_409","devices":12,"users":0,"baseline":0.4,"first":"2026-11-23 18",
-  "geo":[{"k1":"IOS","k2":"Saudi Arabia","k3":"2.1.1","devices":12,"affected":12}]}]')"
+  "geo":[{"k1":"IOS","k2":"","k3":"2.1.1","devices":12,"affected":12}]}]')"
 _d_txt2="$(diag_card "$_d_send2" "2026-11-23 18" ok 10 4 | jq -r '[.. | .content? // empty] | join("\n")')"
-assert_eq "1" "$(printf '%s' "$_d_txt2" | grep -c '共同点：都是 http_409 · 设备最多的版本 2.1.1、国家 Saudi Arabia')" \
+assert_eq "1" "$(printf '%s' "$_d_txt2" | grep -c '共同点：都是 http_409 · 设备最多的版本 2.1.1\*\*$')" \
   "2 个签名：共同点只并分布数数（平台不同就不写「都在」）"
 assert_eq "1" "$(printf '%s' "$_d_txt2" | grep -c '| 12×' )" "倍数 = 设备 / max(基线, 1)：基线 0.4 按 1 计 → 12×（与判定口径一致）"
 assert_eq "1" "$(printf '%s' "$_d_txt2" | grep -c '0 账号 = 这些设备都没登录')" "有 0 账号的签名才解释"
@@ -139,9 +140,9 @@ assert_eq "1	1	0" "$(printf '%s' "$_d_rtxt" | grep -c '| 该小时 |')	$(printf 
   "复判卡：表头「该小时」、脚注说明晚报一小时的原因，不出现「本小时」"
 assert_eq "1	0" "$(diag_card "$(printf '%s' "$_d_send" | jq -c '.[0].cfg = []')" "2026-11-23 18" ok 10 4 recheck | jq -r '[.. | .content? // empty] | join("\n")' | { t="$(cat)"; printf '%s\t%s' "$(printf '%s' "$t" | grep -c '受影响设备该小时没有上报')" "$(printf '%s' "$t" | grep -c '本小时' || true)"; })" \
   "复判卡：没有策略配置上报时也写「该小时」（11-27 本机回放实发发现）"
-assert_eq "orange" "$(diag_card '[]' "2026-11-23 18" GA4 10 4 | jq -r .header.template)" "只有数据缺失时卡片为橙色"
-assert_eq "1" "$(diag_card '[]' "2026-11-23 18" GA4 10 4 | jq -r '[.. | .content? // empty] | join(" ")' | grep -c '数据缺失')" "数据缺失卡片写明「数据缺失」"
-assert_eq "1" "$(diag_card '[]' "2026-11-23 18" PostHog 10 4 | jq -r '[.. | .content? // empty] | join(" ")' | grep -c 'PostHog 一侧没有')" "写明是哪个来源断数（另一边可能照常有数据）"
+assert_eq "orange" "$(diag_card '[]' "2026-11-23 18" PostHog 10 4 | jq -r .header.template)" "只有数据缺失时卡片为橙色"
+assert_eq "1" "$(diag_card '[]' "2026-11-23 18" PostHog 10 4 | jq -r '[.. | .content? // empty] | join(" ")' | grep -c '数据缺失')" "数据缺失卡片写明「数据缺失」"
+assert_eq "1" "$(diag_card '[]' "2026-11-23 18" PostHog 10 4 | jq -r '[.. | .content? // empty] | join(" ")' | grep -c 'PostHog 一侧没有')" "写明是哪个来源断数"
 
 # ── diag_need_dates ──（20261125 的次日 00:05 UTC = 1795651500）
 _d_cov='{"20261124":{"src":"daily","at":1,"beat":1},"20261125":{"src":"intraday","at":1795651500,"beat":1},"20261126":{"src":"intraday","at":1795651499,"beat":1}}'
@@ -233,8 +234,10 @@ assert_eq "23" "$(printf '%s' "$_D_PR" | diag_pick d | jq '[.[]|select(.d=="2026
 assert_eq "ga4" "$(printf '%s' '[{"h":"2026-11-26 03","plat":"IOS","ver":"2.1.2","src":"posthog","devices":1},{"h":"2026-11-26 23","plat":"IOS","ver":"2.1.2","devices":30}]' | diag_pick h | jq -r 'map(.src)|unique|join(" ")')" \
   "小时聚合按 MYT 日分桶：同一天不同小时一起比"
 
-# ── diag_day_gaps ──（日级断数：某来源当天 0 行而前 7 天每天都有）
+# ── diag_day_gaps ──（日级断数：PostHog 当天 0 行而前 7 天每天都有；GA4 历史心跳不判）
 _D_GR="$(for k in 1 2 3 4 5 6 7; do d="$(date -j -v-"$k"d -f %Y-%m-%d 2026-11-26 +%Y-%m-%d)"; printf '{"d":"%s","src":"posthog"}\n{"d":"%s"}\n' "$d" "$d"; done | jq -sc '. + [{"d":"2026-11-26"}]')"
 assert_eq "posthog@2026-11-26" "$(printf '%s' "$_D_GR" | diag_day_gaps '["2026-11-26"]')" "PostHog 当天 0 行、GA4 照常 → 只报 PostHog（两边合起来看就被 GA4 盖住，审查 #4）"
 assert_eq "" "$(printf '%s' "$_D_GR" | jq -c 'del(.[0])' | diag_day_gaps '["2026-11-26"]')" "前 7 天只有 6 天有（刚放量）→ 不报"
 assert_eq "" "$(printf '%s' "$_D_GR" | jq -c '. + [{"d":"2026-11-26","src":"posthog"}]' | diag_day_gaps '["2026-11-26"]')" "当天有行 → 不报"
+assert_eq "" "$(printf '%s' "$_D_GR" | jq -c 'map(select(.d != "2026-11-26")) + [{"d":"2026-11-26","src":"posthog"}]' | diag_day_gaps '["2026-11-26"]')" \
+  "GA4 当天 0 行、前 7 天每天都有、PostHog 照常 → 不报（GA4 导出已排除 app_diagnostic；改回两边都判则变红）"

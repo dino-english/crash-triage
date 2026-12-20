@@ -39,7 +39,8 @@ FACT_CACHE_BASELINE=<跑批前快照> bash bin/test/assert-fact-cache.sh   # 事
    - 副本里的 `local.env` 换成**本机**的（投递目标是本机应用下的维护者私聊），再追加该链路需要的凭据，比如 `CRASH_REPORT_POSTHOG_API_KEY`（普通赋值），然后 `chmod 600`。
 3. 业务仓：本机 iOS 仓有 tag 与远端冲突，L2 的 `fetch --tags` 会失败。用 `git clone --shared <本机仓> <scratchpad>/verify/repos/<仓名>`，再把 `REPOS_ROOT` 指过去。
 4. 跑：`CRASH_REPORT_STATE_DIR=<副本> CRASH_REPORT_NO_DELIVER=1 REPOS_ROOT=<…> bash bin/crash-daily.sh`，放后台跑（钩子 R3）。本机 claude 登录正常，模型层也能验到。
-5. 读回：`lark-cli docs +create --as bot --content - < <副本>/publish/docs/daily.xml` 建临时文档，`docs +fetch` 读回，核完删掉；遇到 429 就退避重试。
+5. 读回：`lark-cli docs +create --as bot --content - < <副本>/publish/docs/daily.xml` 建临时文档，`docs +fetch` 读回，核完删掉（`drive +delete --type docx --yes`，不带 `--yes` 不删）；遇到 429 就退避重试。
+   - ⛔ 副本上不要跑 `deliver.sh` 实投：副本的 `docs.json` 是生产的，当天的键（如 `daily-2026-12-20`）指向群里那份当天日报。自测模式只跳过索引页、归档和台账，仍会 `overwrite` 它（2026-12-20 用 `CRASH_REPORT_DRY_RUN=1` 预演时发现）。告警卡要实发，就在副本 `local.env` 里把 `CRASH_REPORT_DIAG_ALERT_CHAT_ID` 设成本机私聊，回放 L0（见下面 L0 一节的读回方法）。
 6. 收尾：删掉 scratchpad 里的副本。副本里有凭据和生产数据，⛔ 不留。
 
 ⚠️ 为什么不在生产机上做（2026-11-27 实测）：
@@ -63,5 +64,5 @@ FACT_CACHE_BASELINE=<跑批前快照> bash bin/test/assert-fact-cache.sh   # 事
   - 实发后读回：`lark-cli api GET /open-apis/im/v1/messages/<日志里的 message_id> --params '{"card_msg_content_type":"raw_card_content"}' --as bot`，取 `.data.items[0].body.content | fromjson | .json_card | fromjson` 的全部字符串，与 `last-card*.json` 逐项比对。⛔ 不要说「卡片读不回、要人看」（docs/CLAUDE-lark-cli勘误.md）。同一小时重跑幂等键不变，飞书返回旧消息、不真发——验新版式要换键。
 - **零字节、零投递的夹具**：`bash bin/test/fn-diag-hourly.sh`。它桩掉 bq、curl（PostHog，`bin/test/fake-posthog-curl.py`）和 lark-cli，跑真实的脚本。
 - 日报 / 周报那一节回放用 `CRASH_REPORT_DIAG_DAY=<日>`，L1 填前一日，L2 填跑批日。冻结数据照旧用 `CRASH_REPORT_BQ_CACHE`。
-- ⚠️ 大回填（`bin/diag-backfill.sh`）先 `--dry-run` 报字节数。只补 PostHog 一侧用 `--posthog-only`（不扫 GA4、不计费）。
+- 回填历史用 `bash bin/diag-backfill.sh <天数>`：12-20 起只补 PostHog、不计费，不再有 `--dry-run` / `--posthog-only`。
 

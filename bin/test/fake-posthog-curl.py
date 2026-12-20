@@ -17,6 +17,9 @@
   否则按查询文本挑夹具：含 "affected AS" → fx/ph-breakdown.json；含 "AS h," → fx/ph-hourly.json
   （按 values 的 t0 ≤ h 的 UTC 时刻 < t1 过滤）；含 "AS d," → fx/ph-daily.json（按 MYT 日落在 [t0, t1) 过滤）。
   夹具文件是行对象数组；不存在就回空结果。
+  小时聚合另认（change crash-diag-posthog-only，替代原来 GA4 桩做的断数用例）：
+  FAKE_PH_EMPTY_DAYS="YYYYMMDD …"   这些 UTC 日一行都不回（摄入中断）
+  FAKE_PH_NO_ERR_DAYS="YYYYMMDD …"  这些 UTC 日只回心跳行（有接口结果事件、没有一条报错）
 """
 import datetime as dt
 import json
@@ -79,8 +82,14 @@ def load(name):
 if "affected AS" in q:
     reply([r for r in load("ph-breakdown.json") if r["sig"] in v.get("sigs", [])])
 elif "AS h," in q:
+    empty = set(os.environ.get("FAKE_PH_EMPTY_DAYS", "").split())
+    noerr = set(os.environ.get("FAKE_PH_NO_ERR_DAYS", "").split())
+
+    def utc(r):
+        return dt.datetime.strptime(r["h"], "%Y-%m-%d %H") - dt.timedelta(hours=8)
     reply([r for r in load("ph-hourly.json")
-           if t0 <= dt.datetime.strptime(r["h"], "%Y-%m-%d %H") - dt.timedelta(hours=8) < t1])
+           if t0 <= utc(r) < t1 and utc(r).strftime("%Y%m%d") not in empty
+           and (r["code"] == "__beat__" or utc(r).strftime("%Y%m%d") not in noerr)])
 elif "AS d," in q:
     reply([r for r in load("ph-daily.json")
            if t0 <= dt.datetime.strptime(r["d"], "%Y-%m-%d") - dt.timedelta(hours=8) < t1])

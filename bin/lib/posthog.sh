@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 外壳层：PostHog HogQL 取数（change crash-tech-diagnostics「PostHog 双源」；L0 / L1 / L2 / 回填共用）。
+# 2026-12-20 起技术诊断只取 PostHog（change crash-diag-posthog-only）：GA4 导出自 2026-12-17 的日表起排除了 app_diagnostic。
 #
 # 为什么有这一层：App 从 **iOS 2.1.2、Android 2.1.1** 起把技术诊断 `app_diagnostic` 改发 PostHog Logs，
 # Firebase / GA4 停发（iOS 提交 2be0e62c2「将技术诊断迁移至 PostHog 官方 Logs」，2026-11-19；
@@ -22,18 +23,14 @@ PH_MAX_ROWS=50000
 # 下一小时照常），失败卡 @ 了开发。只读查询，重试不会写出重复。环境变量只给夹具设 0 用。
 PH_RETRY_DELAY="${CRASH_REPORT_PH_RETRY_DELAY:-30}"
 
-# ⛔ 没有「版本分界」常量：哪个版本取哪边由数据决定（core diag_pick，按平台 × 版本 × 天取设备多的一边）。
-#    初版按版本号划分界（iOS ≥ 2.1.2、Android ≥ 2.1.1 取 PostHog），11-27 审查推翻：还没合入迁移的开发分支
-#   （Android 2.2.0）照样发 GA4，按版本号会把它判给 PostHog，两边都看不到（design 决策 8）。
-
-# 接口类签名谓词的 HogQL 写法。⛔ 与 bin/lib/bq.sh 的 SQL_DIAG_API_PRED 是**同一口径的两种方言**，改一处必须改另一处
-#（check-scripts 抓不到 SQL 文本里的重复，失效模式 F1）：只用 api_result，code 非空且非 2xx。
+# 接口类签名谓词（全仓唯一定义）：只用 api_result（物理请求，⛔ 不与 api_request_result 相加），code 非空且非 2xx
+#（spec「技术诊断报错签名口径」）。diag-hourly.hogql（L0）与 diag-daily.hogql（L1 / L2）用 {{PH_DIAG_API_PRED}} 引用。
 # shellcheck disable=SC2034  # 由 q_render 渲染 HogQL 模板时读取
 PH_DIAG_API_PRED="did = 'api_result' AND code != '' AND NOT match(code, '^http_2\\\\d\\\\d\$')"
 
 # diag_ph_note → 一句话说明数据来源（日报 / 周报说明文字共用，不手写第二份）
 diag_ph_note() {
-  printf '%s' "GA4 与 PostHog Logs（只算 env=production；App 从 iOS 2.1.2、Android 2.1.1 起改发 PostHog）两处取，同一版本同一天只取设备数多的一边、不相加"
+  printf '%s' "PostHog Logs（只算 env=production；App 从 iOS 2.1.2、Android 2.1.1 起改发 PostHog）。更早的旧版本只发 GA4，GA4 自 2026-12-17 起不再导出这个事件，不在统计内"
 }
 
 # ph_query <HogQL 模板名> <values JSON 文件> <输出文件> → 0 成功（输出文件 = 行对象 JSON 数组，键 = 列名）/ 非零失败
