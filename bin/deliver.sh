@@ -389,12 +389,31 @@ publish_doc() { # $1=本地文件 $2=标题 $3=doc_id(可空) $4=文件夹 token
   printf '%s' "$u"
 }
 
+# 卡片作为 content 字段进请求体后的字节数（估算宁大勿小）：jq -Rs 给出 JSON 字符串转义后的长度；
+# lark-cli 是 Go 写的，encoding/json 默认把 < > & 转成 6 字节的 \u003c 一类，卡片里 <font>、<at> 标签很多，
+# 不算进去会低估。
+card_req_bytes() { # $1=压缩后的卡片 JSON → 字节数
+  printf '%s' "$1" | jq -Rs . | LC_ALL=C sed 's/[<>&]/&&&&&&/g' | wc -c | tr -d ' '
+}
+
 # 发交互卡片。--idempotency-key 用 run_id：同一次运行重跑不会发出第二张卡片。
 send_card() { # $1=card.json
   local card="$1"
   [ -s "$card" ] || fail "卡片文件为空：$card"
   jq empty "$card" || fail "卡片 JSON 不合法：$card"
   strip_unfilled_links "$card"
+  # 飞书卡片请求体上限 30 KB，超了报 230025 整张发不出去：发送内容用压缩 JSON（缩进占约 29%），
+  # 超预算再省略折叠面板；card.json 是归档产物，不改。
+  local body size max="${CRASH_REPORT_CARD_MAX_BYTES:-29000}" size2
+  body="$(jq -c . "$card")"
+  size="$(card_req_bytes "$body")"
+  echo "  卡片大小：${size} 字节（上限 ${max}）"
+  if [ "$size" -gt "$max" ]; then
+    body="$(printf '%s' "$body" | jq -c 'walk(if type == "object" and .tag == "collapsible_panel" then {tag:"markdown", content:"（明细超出飞书卡片 30 KB 上限，已省略，见完整报告）"} else . end)')"
+    size2="$(card_req_bytes "$body")"
+    echo "  ⚠️ 卡片超出上限，已省略折叠面板明细（${size} → ${size2} 字节）"
+    [ "$size2" -le "$max" ] || fail "卡片超出飞书 30 KB 上限：压缩并省略折叠面板后仍有 ${size2} 字节"
+  fi
   if [ "$DRY_RUN" = "1" ]; then
     echo "  [dry-run] ${LK[*]} im +messages-send → ${CHAT_ID}（interactive, as=$LARK_AS, idempotency-key=${RUN_ID}）"
     return 0
@@ -405,7 +424,7 @@ send_card() { # $1=card.json
   lk im +messages-send \
     "${recip[@]}" \
     --msg-type interactive \
-    --content "$(cat "$card")" \
+    --content "$body" \
     --idempotency-key "${RUN_ID:0:50}" \
     --as "$LARK_AS" \
     --format json >/dev/null || fail "卡片发送失败"

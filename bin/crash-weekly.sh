@@ -518,6 +518,39 @@ else
   echo "  ⚠️ bin/render-ledger.sh 不存在，跳过台账渲染"
 fi
 
+# 时间线增量查重（顶层函数只为让 bin/test/fn-ledger-tl-dedup.sh 抽原文来测；调用点在下方台账更新段）。
+# 查重键取「 · [周报](」之前的正文：同一条目不同轮次的链接不同（未投递是占位符、
+# 投递后是真 URL），整行比对查不出重复。
+# ⚠️ 只把 `- YYYY-` 开头的行当时间线条目——台账其他段落也有 `- ` 列表项。
+# ⛔ 修复状态行（🛠️）还要**跨周**查重：正文带日期，上面的键只挡同周重跑。render-ledger.sh 每周把
+#    fixmap 全部条目重出一遍，状态没变也照写——2026-12-21 生产台账 298 条 🛠️ 行里 238 条是
+#    同一 issue、同一状态、同一提交的逐周重复。判据：按「平台 + issue」取台账里最后一次的
+#    「状态 + 提交」，相同就跳过；旧行的「修了仍在」与现叫法「复发」同义（用户 2026-12-21 定统一叫复发）。
+ledger_tl_dedup() { # $1=本地台账全文 $2=本轮时间线增量 → stdout 查重后的增量
+  awk '
+    function body(s,   i) { i = index(s, " · [周报](");  return (i > 0 ? substr(s, 1, i - 1) : s) }
+    function istl(s)      { return (s ~ /^- [0-9][0-9][0-9][0-9]-/) }
+    # 🛠️ 行 → FX_KEY「平台|issue」、FX_VAL「状态|提交」；不是或解析不了返回 0（只按上面的正文键查重）
+    function fx(s,   b, i, r, t, c, st) {
+      b = body(s); i = index(b, "：🛠️ [")
+      if (i == 0) return 0
+      r = substr(b, i + length("：🛠️ [")); FX_P = substr(r, 1, index(r, "]") - 1)
+      r = substr(r, index(r, "] ") + 2);  st = substr(r, 1, index(r, " ") - 1)
+      if (st == "修了仍在") st = "复发"
+      if (!match(b, /（[0-9a-f]+，issue [0-9a-f]+）$/)) return 0
+      t = substr(b, RSTART, RLENGTH); c = t
+      sub(/^（/, "", c); sub(/，issue .*$/, "", c); sub(/^.*issue /, "", t); sub(/）$/, "", t)
+      FX_KEY = FX_P "|" t; FX_VAL = st "|" c
+      return 1
+    }
+    # ⚠️ 按文件名分辨两份输入，⛔ 不用 NR == FNR：台账是 0 字节时它会把增量当台账读掉，整批丢失
+    FILENAME == ARGV[1] { if (istl($0)) { seen[body($0)] = 1; if (fx($0)) last[FX_KEY] = FX_VAL }; next }
+    istl($0) && (body($0) in seen) { next }
+    istl($0) && fx($0) { if ((FX_KEY in last) && last[FX_KEY] == FX_VAL) next; last[FX_KEY] = FX_VAL }
+    { print }
+  ' "$1" "$2"
+}
+
 if [ "$LEDGER_RENDER_OK" = "1" ]; then
   # 更新本地源：现状表在两个锚点之间原地替换；时间线增量插到 END 锚点之前（只增不改历史）。
   # 本地源里的 __REPORT_URL__ 占位符同样等 deliver.sh 投递成功后回填（8.8：失败则不追加/不回填）。
@@ -542,18 +575,13 @@ if [ "$LEDGER_RENDER_OK" = "1" ]; then
     # ⛔ 时间线是 **append，不幂等**。CLAUDE.md 的「台账同步不需要幂等键」只对现状表成立
     #    （那边是 block_replace）。同周重跑会重新算出同一批增量，原先无条件追加——
     #    实测台账里 2026-08-22 那批 6 条**原样重复了三遍**。
-    # 查重键取「 · [周报](」之前的正文：同一条目不同轮次的链接不同（未投递是占位符、
-    # 投递后是真 URL），整行比对查不出重复。
-    # ⚠️ 只把 `- YYYY-` 开头的行当时间线条目——台账其他段落也有 `- ` 列表项。
+    # 查重规则见上方 ledger_tl_dedup()。
     LEDGER_TL_DEDUP="$(mktemp)"
-    awk '
-      function body(s,   i) { i = index(s, " · [周报](");  return (i > 0 ? substr(s, 1, i - 1) : s) }
-      function istl(s)      { return (s ~ /^- [0-9][0-9][0-9][0-9]-/) }
-      NR == FNR { if (istl($0)) seen[body($0)] = 1; next }
-      istl($0) && (body($0) in seen) { next }
-      { print }
-    ' "$LEDGER_LOCAL" "$LEDGER_TIMELINE_FILE" > "$LEDGER_TL_DEDUP" 2>/dev/null \
+    ledger_tl_dedup "$LEDGER_LOCAL" "$LEDGER_TIMELINE_FILE" > "$LEDGER_TL_DEDUP" 2>/dev/null \
       || cp "$LEDGER_TIMELINE_FILE" "$LEDGER_TL_DEDUP"
+    # 查重后的增量写回增量文件：发布给飞书台账文档的是这份（下方 ledger_sync.timeline_file），
+    # ⛔ 原先发的是查重前的原始增量，本机台账去了重、飞书那份照样重复。全被查掉时清空，deliver 见空不追加。
+    grep '^- ' "$LEDGER_TL_DEDUP" > "$LEDGER_TIMELINE_FILE" || true
     # 本轮不投递（NO_DELIVER / DRY RUN）时去掉链接后缀（design D3）：回填由 deliver.sh 在投递成功后做，
     # 不投递就永远不回填，`__REPORT_URL__` 会作为**死链**永久留在台账里（实测已污染 18 行）。
     # ⛔ 不能改成「不投递就不写台账」——L2 的基线提升无条件发生，跳过写入会让这批变化**永久丢失**。

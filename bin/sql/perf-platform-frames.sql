@@ -13,4 +13,7 @@ FROM `{{TABLE}}`
 WHERE event_type = 'SCREEN_TRACE'
   AND app_display_version IN ({{VERSIONS}})
   AND DATE(event_timestamp) BETWEEN '{{LCD_START}}' AND '{{LCD_END}}'
+  -- 分区裁剪：性能表按导入日分区，上一行裁不掉分区；导入日 − 事件日实测恒在 −1～+3 天，下界留 2 天、不设上界
+  -- （docs/CLAUDE-架构与数据口径.md「性能表分区裁剪」）
+  AND _PARTITIONDATE >= DATE_SUB(DATE '{{LCD_START}}', INTERVAL 2 DAY)
 HAVING samples > 0

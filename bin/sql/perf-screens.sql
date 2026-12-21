@@ -12,6 +12,9 @@ WHERE event_type = 'SCREEN_TRACE'
   -- 完整日闭区间（change crash-data-completeness）：⛔ 不再锚在跑批时刻——
   -- 表每天只灌到 06:59 UTC，锚在跑批时刻会把最后那 7 小时（固定是东亚上午）掺进窗口。
   AND DATE(event_timestamp) BETWEEN '{{LCD_START}}' AND '{{LCD_END}}'
+  -- 分区裁剪：性能表按导入日分区，上一行裁不掉分区；导入日 − 事件日实测恒在 −1～+3 天，下界留 2 天、不设上界
+  -- （docs/CLAUDE-架构与数据口径.md「性能表分区裁剪」）
+  AND _PARTITIONDATE >= DATE_SUB(DATE '{{LCD_START}}', INTERVAL 2 DAY)
 GROUP BY screen
 HAVING samples >= 20
 ORDER BY slow_pct DESC

@@ -225,6 +225,19 @@ L2 拆两层，**数据不依赖模型**：
   **`chore(merge)`** 的长期分支同步提交（2026-12-21：iOS `9a4f2bd3a` / `edb356077` 把 main 同步进 dev-2.4.0，squash 正文搬运了
   「关联 Crashlytics <id>」，被当成最新修复，已上线的 `04deebf6` / `b81cdd71` 翻回「已修未发版」）。其他 `chore` 照认（依赖升级修崩溃）。
 
+### 性能表分区裁剪（2026-12-21）
+
+- **两张性能表按导入日分区**（`bq show` 的 `timePartitioning` 只有 `type: DAY`、没有 `field`），`DATE(event_timestamp)` 过滤**裁不掉分区**：改前每条性能查询都扫全表的相关列，生产 12-21 那次日报 80 条查询计费 78.3 GiB，其中性能表约 77 GiB（`INFORMATION_SCHEMA.JOBS`）。
+- **规则**：凡按日期窗口查性能表，必须再带 `_PARTITIONDATE >= DATE_SUB(<窗口起日>, INTERVAL 2 DAY)`，⛔ 不设上界。
+  - 依据：全表（8 月起约 1 亿行）实测「导入日 − 事件日」恒在 −1～+3 天；下界留 2 天，迟到批次照收。没有流式缓冲区，`_PARTITIONTIME` 为空的行 0 条。
+  - 已带的地方：`perf-traces` / `perf-screens` / `perf-network` / `perf-platform-frames` / `perf-startup-by-os` / `daily-perf-1d`（5 个子查询各一条），以及 `crash-daily.sh` 的 `perf_version_scan`。
+  - 效果：dry-run 每条 1.4–3.7 GiB → 0.14–0.37 GiB（约 −90%）。
+- **等价性**：取生产 12-21 08:30 日报的原参数（30 条），改前 SQL 用 `--maximum_bytes_billed=1` 只读服务端缓存、改后真跑，逐条比对。25 条逐字节一致；3 条样本数相同，只差 `APPROX_QUANTILES` 的个位数，同一条改后 SQL 不走缓存连跑两次也是 663 / 664；`perf_version_scan` 2 条排序后一致（SQL 没有 ORDER BY）。⚠️ 近似分位数与并列行序本来每次不同，比对时只能比样本数与行集合。
+- **没改的三处及理由**：
+  - 按版本逐条查、不合并：裁剪后每天只剩约 5 GiB，合并再省约 3 GiB/天，要改两条链路的逐版本循环和 4 份 SQL 的输出形状，不值得。
+  - 表最新时间（`table_max` / `tbl_max`）：每天约 0.7 GiB；表为空时 bq 的 CSV 返回 `""` 而不是空串，加下限还得补一段兜底，不值得。
+  - `fix-release-builds.sql`：每次计费 0.039 GiB，正好是 BigQuery「每张引用表最少 10 MB」× 4 张表；按最早修复提交加下限，dry-run 前后都是 0.0092 / 0.0071 GiB，省 0 字节。
+
 ### 缺数三态（顺序不可颠倒）
 
 1. `table_exists()` 为假 → `表未同步`
@@ -354,6 +367,7 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 - **markdown 块里的表格语法**（`| a | b |\n|---|---|`）渲染为表格、**链接可点**、可进折叠面板——面板内要「对齐成列 + 能点 id」就用它。
   ⚠️ `im +messages-mget` 读回时 markdown 表格里的链接被压平成文本——读回看不到 ≠ 点不了，可点性只能在客户端点。
 - header `subtitle` / `text_tag_list` 可用；`chart` 横向条形 + `markLine` 被接受（深色模式下的参考线颜色未实测）。
+- **大小上限**（2026-12-21）：卡片消息请求体 30 KB，超了报 230025、整张发不出去。`deliver.sh` 的 `send_card` 发 `jq -c` 压缩后的 JSON（缩进占约 29%；card.json 归档文件不改），发前用 `card_req_bytes` 估算：按 JSON 字符串转义算，`<` `>` `&` 各按 6 字节算（lark-cli 是 Go，`encoding/json` 默认转成 `\u003c` 一类），预算 29000。超了把 `collapsible_panel` 换成一行省略提示再量；还超就 `fail`。实发读回核过：压缩发送和带缩进发送，飞书存下的卡片一字不差（`raw_card_content` 两份均 104443 字节）。
 
 ### 报告结构：汇总 / 版本对照 / 明细
 
@@ -522,6 +536,7 @@ L0（每小时告警）、L1、L2 同一口径。接口类谓词只有 `bin/lib/
   - **初始内容**：Issue 现状表从零建立，不迁移历史结论（旧台账留在两个业务仓库供查阅）；「项目常量」与「收口点登记」两段例外迁移——它们是项目事实而非处置结论。
   - **修复状态由代码提交驱动**：commit message 约定 `[crash:<8位id>]`，`bin/scan-fix-commits.sh` 反扫两个业务仓库 `git log --all --grep='\[crash:' --since='14 days'` 自动更新「处置状态」列。纯只读、不 checkout / reset、**不在业务仓库装任何 hook**——反扫幂等可补漏，hook 漏一次就永久没记录，且要在团队共用仓库里配飞书凭证。8 位短 id 撞到多个 issue 时不自动更新，标为待人工确认。
   - **性能不进台账**：性能是连续指标、无追踪 ID，只在 L2 周报做趋势与页面定位，且不出根因。
+  - **时间线跨周查重**（2026-12-21）：🛠️ 修复状态行按「平台 + issue」比台账里最后一次的「状态 + 提交」，相同就不追加；旧行「修了仍在」与「复发」视为同一状态（`crash-weekly.sh` 的 `ledger_tl_dedup`）。查重后的增量同时写回 `ledger-timeline-delta.md`，飞书台账追加的就是这份——改前飞书拿的是查重前的原始增量。生产台账 298 条 🛠️ 行里 238 条是逐周重复；用 12-21 那批回放，38 行 → 24 行，留下的 6 条 🛠️ 都是真变化。⚠️ 已经写进台账的旧重复行不删（时间线只追加不修改）。
 
 ### 修复状态四态：看事件落在哪个包上，不是只比时间（2026-10-06，change `crash-fix-release-status`）
 

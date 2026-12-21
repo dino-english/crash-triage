@@ -420,6 +420,7 @@ table_max() { [ -n "$1" ] || { echo ""; return 0; }
 #    只把 WHERE 下界从窗口起日放宽到 $4，in_win / in_tail 仍按 $2/$3 算——⛔ 两列的值一个不变
 #    （2026-09-15 实测：两端前 3 列逐字节一致）。⛔ 回看窗内一行都没有的版本**不出现在结果里**，
 #    正是第 4 态需要的判据：查不到 = 它真的从不上报。
+# ⚠️ _PARTITIONDATE 下界：性能表按导入日分区，DATE(event_timestamp) 裁不掉分区（docs/CLAUDE-架构与数据口径.md「性能表分区裁剪」）。
 perf_version_scan() { # $1=perf表 $2=起日 $3=止日(LCD) $4=回看起日 → TSV「版本 窗口内 残日 表内末次有行日」
   [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ] || { echo ""; return 0; }
   local _t0=$SECONDS _rc=0 _out
@@ -427,7 +428,8 @@ perf_version_scan() { # $1=perf表 $2=起日 $3=止日(LCD) $4=回看起日 → 
       COUNTIF(DATE(event_timestamp) BETWEEN '$2' AND '$3') AS in_win,
       COUNTIF(DATE(event_timestamp) > '$3') AS in_tail,
       MAX(DATE(event_timestamp)) AS last_day
-    FROM \`$1\` WHERE DATE(event_timestamp) >= '$4' GROUP BY v" \
+    FROM \`$1\` WHERE DATE(event_timestamp) >= '$4'
+      AND _PARTITIONDATE >= DATE_SUB(DATE '$4', INTERVAL 2 DAY) GROUP BY v" \
     | tail -n +2 | grep -v '^$' | csv2tsv || true)" || _rc=$?
   audit query perf_version_scan "$(jq -cn --arg tbl "$1" --arg from "$2" --arg to "$3" --arg look "$4" \
     --argjson n "$(printf '%s' "$_out" | grep -c . || true)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
