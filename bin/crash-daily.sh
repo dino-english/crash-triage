@@ -107,9 +107,9 @@ DAYS="${CRASH_REPORT_DAYS:-1}"
 # 故独立放宽到 3 天；版本放量保持 DAYS（sessions REALTIME 为实时活源）。
 PERF_DAYS="${CRASH_REPORT_PERF_DAYS:-3}"
 # 性能表回看窗：只用来回答「该版本在表里最后一次有行是哪天」（F49），⛔ 不参与任何取数口径。
-# 30 天是实测选的：表按**摄取时间**分区（`type: DAY` 无 `field`），`DATE(event_timestamp)`
-# 过滤本来就不裁分区——2026-09-15 dry-run 实测 3 天与 30 天扫描字节**完全相同**
-# （iOS 38,648,835 / Android 84,224,220），耗时同为 2.1~2.6s。拉长回看是免费的。
+# ⚠️ 2026-12-21 起回看窗**不再免费**：表按导入日分区（`type: DAY` 无 `field`），14ad924 给 perf_version_scan
+# 加了 `_PARTITIONDATE` 下界，扫描量随回看天数走（30 天 dry-run 约 0.35–0.39 GiB/条，改前全表 0.6–0.75）。
+# 2026-09-15 那句「3 天与 30 天字节相同、拉长回看免费」只在没有分区下界时成立。
 PERF_LOOKBACK_DAYS="${CRASH_REPORT_PERF_LOOKBACK_DAYS:-30}"
 # 启动 trace 的样本量下限（2026-09-16，F50）。⛔ 与 SAMPLE_SESSION_MIN **不是一回事**：
 # 那个判会话数、且只用于告警判定对象回退；这个判 `_app_start` 的样本数。实测 iOS 1.7.0

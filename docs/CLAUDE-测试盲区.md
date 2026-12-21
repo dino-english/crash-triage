@@ -69,15 +69,15 @@ DRY RUN 与日报 markdown 预览渲染的是同一批数据、同一套列，�
 . "$STATE/local.env"   # 开发机 CRASH_REPORT_CHAT_ID 已是 ou_ 私聊，不是日报群
 lark-cli --profile crash-triage im +messages-send \
   --user-id "$CRASH_REPORT_CHAT_ID" --msg-type interactive \
-  --content "$(cat "$STATE/publish/card.json")" \
+  --content "$(jq -c . "$STATE/publish/card.json")" \
   --idempotency-key <每次换> --as bot --format json
 ```
 
-不写 state、不建文档、不碰归档。⚠️ 返回的 `chat_id` 是 p2p 会话（**也是 `oc_` 开头**），
+不写 state、不建文档、不碰归档。⚠️ 生产发的是压缩 JSON，估算超 29000 字节还会省略折叠面板（`send_card`，看投递日志的「卡片大小：」行），这条命令不做降级，超限会直接报 230025。⚠️ 返回的 `chat_id` 是 p2p 会话（**也是 `oc_` 开头**），
 与日报群 `oc_655033f1…` 不同，别看到 `oc_` 就以为发错了。
 
 ⛔ **这张卡的三个按钮是死的，发之前先说一声**：`__DETAIL_URL__` / `__INDEX_URL__` / `__FOLDER_URL__`
-由 `deliver.sh` 在**飞书文档建好之后**才回填（`deliver.sh:381-388`），dry-run 产出的 `card.json` 里还是占位符原文。
+由 `deliver.sh` 在**飞书文档建好之后**才回填（`fill "$CARD" …` 几处），dry-run 产出的 `card.json` 里还是占位符原文。
 验列宽不受影响（版面与文案照常渲染），但收卡的人点「详情」会打不开。
 ⚠️ 要连按钮一起验，只能走真实投递——那会建文档、写归档，是另一件事。
 

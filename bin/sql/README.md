@@ -9,15 +9,23 @@ L1 日报用的 BigQuery 查询，每个文件一个指标块。
 | 占位符 | 替换为 | 示例 |
 |---|---|---|
 | `{{TABLE}}` | 完整表名 | `dino-english-497507.firebase_performance.com_prime_dino_english_IOS` |
-| `{{DAYS}}` | 回看天数 | `1`（日报）/ `7`（周报） |
+| `{{DAYS}}` | 回看天数（崩溃 / 会话类 SQL） | `1`（日报）/ `7`（周报） |
+| `{{LCD_START}}` / `{{LCD_END}}` | 性能 SQL 的完整日窗口起止（`YYYY-MM-DD`） | `2026-12-17` / `2026-12-19` |
+| `{{DAY}}` | `daily-perf-1d.sql` 的单日 | `2026-12-19` |
+| `{{SLOW_MS}}` | 慢启动阈值（仅 `perf-startup-by-os.sql`） | `2000` |
 | `{{VERSIONS}}` | 版本白名单（**带引号的逗号列表**，非裸值） | `"1.5.4"` / `"1.5.4","1.5.3"` |
 | `{{MIN_SESSIONS}}` | 版本候选门槛（仅 `latest-versions.sql`） | `5` |
 | `{{ERROR_TYPES}}` | 错误类型白名单（仅 `crash-dimensions-nodenom.sql`）⚠️ iOS 须传 `'NON_FATAL'`——实测 iOS 60 天仅 5 次致命崩溃，按致命口径出来是空表 | `'FATAL','ANR'` |
 
+⚠️ 替换统一走 `bin/lib/query.sh` 的 `q_render`（Python 字面替换，漏传占位符当场失败），不用 sed：
+
 ```bash
-sed -e "s|{{TABLE}}|$TBL|g" -e "s|{{DAYS}}|1|g" -e 's|{{VERSIONS}}|"1.5.4"|g' \
-    sql/perf-screens.sql | bq query --use_legacy_sql=false --format=csv
+. bin/lib/query.sh; SQL_DIR=bin/sql
+q_render perf-screens.sql TABLE="$TBL" LCD_START=2026-12-17 LCD_END=2026-12-19 VERSIONS='"1.5.4"' \
+  | bq query --use_legacy_sql=false --dry_run
 ```
+
+⛔ **查新表先看分区方式**（F82）：`bq show --format=json <表> | jq .timePartitioning`。有 `field` 就按那一列过滤；没有（性能表就是）要过滤 `_PARTITIONDATE`，否则日期条件裁不掉分区、每条扫全表。写完用 `--dry_run` 对比加不加日期条件的字节数，相同就是没裁剪。
 
 ## 版本过滤：两套字段路径，谓词写在 SQL 文件里
 

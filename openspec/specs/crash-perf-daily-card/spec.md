@@ -66,7 +66,7 @@
 
 ### Requirement: 脚本产出卡片结构
 
-日报群卡片的 JSON 结构 SHALL 由 `crash-daily.sh` 确定性产出（写入投递清单），投递 agent MUST 原样读取并发送，MUST NOT 手写或改写卡片 JSON。
+日报群卡片的 JSON 结构 SHALL 由 `crash-daily.sh` 确定性产出（写入投递清单），由 `deliver.sh` 的 `send_card` 读取并发送，MUST NOT 手写或改写卡片内容（压缩与超限降级见 crash-perf-deterministic-delivery「卡片不超过飞书大小上限」）。
 
 #### Scenario: 确定性产出
 
@@ -74,8 +74,8 @@
 - **THEN** 卡片 content JSON MUST 由脚本以确定性方式（jq 组装）产出并写入 `state/publish/`
 - **AND** 相同数据下多次运行产出 MUST 字节一致（除时间戳等固有变量）
 
-#### Scenario: agent 原样投递
+#### Scenario: 脚本投递
 
-- **WHEN** cron agent 投递日报
-- **THEN** agent MUST 读取脚本产出的卡片 JSON 原文，调用 `im_v1_message_create` 原样发送
-- **AND** MUST NOT 增删、改写、总结卡片内容或自行拼接卡片结构
+- **WHEN** 投递日报
+- **THEN** `deliver.sh` MUST 读取脚本产出的卡片 JSON，以 lark-cli 发送压缩后的同一内容
+- **AND** MUST NOT 增删、改写、总结卡片内容或自行拼接卡片结构（超限省略折叠面板是唯一的确定性例外）

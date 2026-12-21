@@ -2,9 +2,9 @@
 # 台账时间线查重夹具：从 crash-weekly.sh 原样抽 ledger_tl_dedup，在生产 shell 设置下跑。
 #
 # 为什么需要它（2026-12-21）：查重键原来只有「去掉周报链接后的正文」，正文带日期，只挡得住同周重跑。
-# render-ledger.sh 每周把 fixmap 的修复状态全部重出一遍，生产台账 298 条 🛠️ 行里 238 条是
+# render-ledger.sh 每周把 fixmap 的修复状态全部重出一遍，生产台账 298 条 🛠️ 行里 235 条是
 # 同一 issue、同一状态、同一提交的逐周重复。现在按「平台 + issue」比最后一次的「状态 + 提交」。
-# 样本形状照生产台账行（2026-12-21 生产 LEDGER.md），用生产 12-21 增量回放的结果见 change 记录。
+# 样本形状照生产台账行（2026-12-21 生产 LEDGER.md）；用生产 12-21 增量回放的结果见 docs/CLAUDE-架构与数据口径.md「时间线跨周查重」。
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/bin/test/harness.sh"

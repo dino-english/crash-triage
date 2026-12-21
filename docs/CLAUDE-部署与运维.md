@@ -131,7 +131,7 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 | `docs.json` | 文档台账：决定覆盖还是新建。带日期后缀的键保留 90 天（`DOC_KEEP_DAYS`），`index` / `ledger` 无日期后缀、永不清理 |
 | `folders.json` | 目录 token 缓存，按 profile 隔离 |
 | `report-index.jsonl` | 历次日报/周报的飞书文档 URL，索引页据此渲染归档表；**不可再生**（飞书端无法枚举本 bot 文档），2026-08-20 从仓库移入 |
-| `last-snapshot.json` | L2 变化检测基准；**首跑无基准时只建基线不报新增**（否则刷一屏「新增」）。⚠️ **提升在 `NO_DELIVER` 闸门之前**（`crash-weekly.sh:624`），所以「跑两次对比产物」这个验收方法在 L2 上不成立——第二次会看到零变化。测试前先备份它 |
+| `last-snapshot.json` | L2 变化检测基准；**首跑无基准时只建基线不报新增**（否则刷一屏「新增」）。⚠️ **提升在 `NO_DELIVER` 闸门之前**（`crash-weekly.sh` 的 `cp "$SNAP_NEW" "$SNAP_LAST"`），所以「跑两次对比产物」这个验收方法在 L2 上不成立——第二次会看到零变化。测试前先备份它 |
 | `health-daily.json` / `health.json` / `health-diag.json` | L1 / L2 / L0 的健康状态 |
 | `diag/hourly.jsonl` + `coverage-posthog.json` | L0 的小时聚合（签名 × 平台 × 版本，保留 15 天）与「各 UTC 日何时取、带不带心跳行」；同目录 `beat.jsonl` 是每来源每小时一行的心跳（全部接口结果事件数，断数判定用，同样保留 15 天；单独丢了它，下次运行也会重取前 7 天）。丢了不致命：下次运行自动从 PostHog 回填前 7 天（不计费，⛔ 不当作基线 0）；12-20 前的 GA4 历史行补不回来（GA4 已不导出这个事件），换机时一起带走 |
 | `diag/coverage.json` / `daily-coverage.json` | 12-20 前 GA4 一侧的覆盖记录，change `crash-diag-posthog-only` 起不再读写，留着无害。本地行带 `src` 区分来源，GA4 历史行（`src=ga4` 或没有 `src`）仍参与读取时的二选一，写入只写 `src=posthog` |
