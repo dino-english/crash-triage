@@ -15,9 +15,11 @@ ROOT="$(cd "$SELF_DIR/../.." && pwd)"
 _T="$(mktemp -d)"; trap 'rm -rf "$_T"' EXIT
 A=aaaa0000111122223333444455556666; B=bbbb0000111122223333444455556666
 C=cccc0000111122223333444455556666; D=dddd0000111122223333444455556666
-jq -n --arg a "$A" --arg b "$B" --arg c "$C" --arg d "$D" \
-  '{ios:[], android:[{id:$a,title:"ta",events:1},{id:$b,title:"tb",events:1},{id:$c,title:"tc",events:1},{id:$d,title:"td",events:1}]}' > "$_T/snap.json"
-jq -n --arg a "$A" --arg b "$B" --arg c "$C" --arg d "$D" '{mapped:{
+E=eeee0000111122223333444455556666   # 已验证（change crash-report-issue-tally）
+jq -n --arg a "$A" --arg b "$B" --arg c "$C" --arg d "$D" --arg e "$E" \
+  '{ios:[], android:[{id:$a,title:"ta",events:1},{id:$b,title:"tb",events:1},{id:$c,title:"tc",events:1},{id:$d,title:"td",events:1},{id:$e,title:"te",events:1}]}' > "$_T/snap.json"
+jq -n --arg a "$A" --arg b "$B" --arg c "$C" --arg d "$D" --arg e "$E" '{mapped:{
+  ($e):{platform:"android",commit:"e5e5e5e5",subject:"se",status:"已发版待验",release_check:"ok",old_build_events:3,verified:true},
   ($a):{platform:"android",commit:"a1a1a1a1",subject:"sa",status:"已发版待验",release_check:"ok",old_build_events:2},
   ($b):{platform:"android",commit:"b2b2b2b2",subject:"sb",status:"已修未发版",release_check:"ok",old_build_events:0},
   ($c):{platform:"android",commit:"c3c3c3c3",subject:"sc",status:"已修待验",release_check:"unavailable"},
@@ -35,13 +37,16 @@ tl="$(printf '%s\n' "$raw" | grep -F '🛠️ [android]' || true)"
 echo "── 处置状态列 ──"
 h_assert_contains "$(row "$A")" '| 已发版待验·旧包仍崩 2 次 |' "已发版待验带旧包次数"
 h_assert_contains "$(row "$B")" '| 已修未发版 |'               "已修未发版原样"
-h_assert_contains "$(row "$C")" '| 已修待验·发版判定不可得 |'   "⛔ 判定不可得要明说（design D6）"
+h_assert_contains "$(row "$C")" '| 已修·发版判定不可得 |'   "⛔ 判定不可得要明说（design D6）；旧两态词「已修待验」显示成「已修」"
 h_assert_contains "$(row "$D")" '| ⚠️修了仍在 |'               "无 release_check 的旧 fixmap 原样透传"
+h_assert_contains "$(row "$E")" '| 已验证·旧包仍崩 3 次 |'      "已验证（verified=true）替换「已发版待验」，旧包次数照带"
+h_assert_absent   "$(row "$A")" '已验证'                        "无 verified 字段 = 未验证，与改前相同"
 
 echo "── 时间线 ──"
 h_assert_contains "$tl" 'a1a1a1a1' "判定可得的进时间线"
 h_assert_contains "$tl" 'b2b2b2b2' "判定可得的进时间线"
 h_assert_absent   "$tl" 'c3c3c3c3' "⛔ 判定不可得的不进时间线（只追加不修改，写进去就永久打架）"
 h_assert_absent   "$tl" '旧包仍崩'  "⛔ 时间线不带旧包次数：次数每周变，带上就每周多一条同义行"
+h_assert_contains "$tl" '已验证 se（e5e5e5e5' "时间线与现状表同一写法：已验证"
 
 h_summary

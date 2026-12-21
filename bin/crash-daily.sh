@@ -1542,11 +1542,66 @@ while IFS= read -r _tid; do
   _tier_life="$(printf '%s' "$_tier_life" | jq -c --arg i "$_tid" --arg l "$(life_tag "$_tid")" '. + {($i): $l}')"
 done < <(printf '%s' "$TIER_ISS_IN" | jq -r '.[].id' 2>/dev/null || true)
 TIER_ISS_IN="$(printf '%s' "$TIER_ISS_IN" | jq -c --argjson l "$_tier_life" 'map(. + {life:($l[.id] // "")})')"
-# fixmap 不可用（MCP 失败 / 反扫失败）时传 {}：此时 ⏳ 为空、修复状态不参与判档，卡片另有 FIX_RELEASE_NOTE 说明
+# 已验证（change crash-report-issue-tally，用户 2026-12-21「日报周报同一骨架」）：与周报同一函数（lib/common.sh），
+# 读 $STATE/runs 历史，⛔ 不新增 BigQuery 查询。只加 verified 字段，status 不动——分档与告警照旧按四态。
+VERIFY_STATE=failed; VERIFY_FIRST=""
+if [ -n "${FIXMAP_L1:-}" ] && [ -s "${FIXMAP_L1:-/dev/null}" ]; then fix_verify_apply "$FIXMAP_L1" "$DAY"; fi
+# fixmap 不可用（MCP 失败 / 反扫失败）时传 {}：此时修复状态不参与判档，🔧 修复进度写明反扫失败
 _tier_fm='{}'
 [ -n "${FIXMAP_L1:-}" ] && [ -s "${FIXMAP_L1:-/dev/null}" ] && _tier_fm="$(jq -c '.' "$FIXMAP_L1" 2>/dev/null || echo '{}')"
 TIERS_JSON="$(tier_classify "$TIER_ISS_IN" "$_tier_fm" "$ISSUE_STATES_JSON" "$TIER_NEW_MIN" "$TIER_LONG_MIN" 2>/dev/null || echo '[]')"
 [ -n "$TIERS_JSON" ] || TIERS_JSON='[]'
+
+# ── 问题盘点（change crash-report-issue-tally，用户 2026-12-21 定）──────────────
+# 总数 = 报告版本集近 CRASH_DAYS 天有 FATAL 事件的 issue（= TIER_ISS_IN，⛔ 不含 ⏳ 补齐的无事件条目）；
+# 已修 / 待修 / 复发按 fixmap 分桶，复发 = 修复上线后新包仍崩。判定在 core/tier.sh issue_tally，⛔ 不在这里另判。
+# 年龄读 L2 维护的生命周期基准 issue-seen.json（只读）。⛔ 不新增 BigQuery 查询。
+TALLY_AGE_DAYS=30   # 待修年龄门槛：首次纳入距今 ≥ 此天数的待修 issue 单独点名
+# 取数截断：某版本的 issue 行数达到 SQL 的 LIMIT（与取数同一个 ${ISSUE_LIMIT:-20}）→ 该端总数只是下限，表里写「≥」。
+_tally_cap="$(trap - ERR; for _tp in ios:ios and:android; do
+    for _tv in $(tier_versions "${_tp%%:*}"); do
+      _tf="$TMP/issues-${_tp%%:*}-$_tv.json"
+      [ -s "$_tf" ] || continue
+      jq -r --arg p "${_tp#*:}" --argjson l "${ISSUE_LIMIT:-20}" 'if (length >= $l) then $p else empty end' "$_tf" 2>/dev/null || true
+    done
+  done | jq -Rcs 'split("\n") | map(select(. != "")) | unique' 2>/dev/null)" || _tally_cap=""
+[ -n "$_tally_cap" ] || _tally_cap='[]'
+DAILY_TALLY="$(trap - ERR; issue_tally "$TIER_ISS_IN" "$_tier_fm" "$ISSUE_STATES_JSON" \
+  "$(jq -c . "$STATE/issue-seen.json" 2>/dev/null || echo '{}')" "$DAY" "$TALLY_AGE_DAYS" "$_tally_cap" 2>/dev/null)" || DAILY_TALLY=""
+TALLY_SCOPE="iOS $(tier_versions ios | tr '\n' '/' | sed 's#/$##') · Android $(tier_versions and | tr '\n' '/' | sed 's#/$##') · 近 ${CRASH_DAYS} 天有 FATAL 事件的 issue"
+TALLY_MD=""
+if [ -n "$DAILY_TALLY" ]; then
+  TALLY_MD="$(trap - ERR; tally_md "$DAILY_TALLY" "$TALLY_SCOPE" "$TALLY_AGE_DAYS" 1 "$VERIFY_STATE" 2>/dev/null)" || TALLY_MD=""
+fi
+# ⛔ 算不出来要明说，不能整块消失——消失会被读成「没有问题」
+[ -n "$TALLY_MD" ] || TALLY_MD="**📋 问题盘点**　⚠️ 本轮计算失败（不是「没有问题」）"
+TALLY_PLAIN="$(printf '%s\n' "$TALLY_MD" | sed -e "s|<font color='grey'>||g" -e 's|</font>||g')"
+# 🔧 修复进度（与周报同一段：core fix_progress_md）。fixmap 不可用时整块写明原因，⛔ 不显示成「没有修复」。
+FIX_PROGRESS='[]'; FIX_BLOCK=""
+if [ "$_tier_fm" != '{}' ]; then
+  FIX_PROGRESS="$(trap - ERR; fix_progress_build "$FIXMAP_L1" "$ISSUE_STATES_JSON" 2>/dev/null)" || FIX_PROGRESS=""
+  if [ -n "$FIX_PROGRESS" ]; then
+    FIX_BLOCK="$(trap - ERR; fix_progress_md "$FIX_PROGRESS" "$VERIFY_STATE" "$VERIFY_FIRST" "$FIX_VERIFY_DAYS" \
+      "近 ${CRASH_REPORT_FIX_SCAN_DAYS:-90} 天有修复提交的 issue（含 ANR，不限本期）" \
+      "$(jq -c '.platform_unavailable // []' "$FIXMAP_L1" 2>/dev/null || echo '[]')" 2>/dev/null)" || FIX_BLOCK=""
+  fi
+fi
+if [ -z "$FIX_BLOCK" ]; then
+  if [ "$_tier_fm" != '{}' ]; then _fb_why="⚠️ 修复进度本轮计算失败"
+  else
+    case "${FIX_RELEASE_NOTE:-}" in
+      *反扫失败*) _fb_why="$FIX_RELEASE_NOTE" ;;
+      *)          _fb_why="⚠️ 修复状态反扫本轮没有执行" ;;
+    esac
+  fi
+  FIX_BLOCK="$(jq -cn --arg w "${_fb_why}（不是「没有修复」）" '{scope:"", lines:[{t:$w, k:"warn"}], prows:[], ptable:"", vlist:[], vopen:"", n_pend:0, n_recur:0}')"
+fi
+FIX_BLOCK_PLAIN="$(printf '%s' "$FIX_BLOCK" | jq -r '"**🔧 修复进度**" + (if .scope != "" then "　" + .scope else "" end) + "\n"
+  + ([.lines[].t] | join("\n")) + (if .vopen != "" then "\n" + .vopen else "" end)
+  + (if .ptable != "" then "\n\n" + .ptable else "" end)')"
+FIX_N_PEND="$(printf '%s' "$FIX_BLOCK" | jq -r '.pend_tag // "\(.n_pend // 0)"')"   # 标签文本：反扫两端不可用时是「—」
+FIX_N_PEND_NUM="$(printf '%s' "$FIX_BLOCK" | jq '.n_pend // 0')"
+echo "  问题盘点：$(trap - ERR; printf '%s' "$DAILY_TALLY" | jq -r '[("ios","android") as $k | "\($k) \(.[$k].total)/\(.[$k].fixed)/\(.[$k].todo)/\(.[$k].recur)"] | join(" · ")' 2>/dev/null || echo 计算失败)（总数/已修/待修/复发）"
 
 # 指标级紧急项（design D1 ④⑤）：{plat, title, tag, why}
 TIER_METRIC='[]'
@@ -1602,7 +1657,7 @@ _tier_regress ios iOS "$IOS_ALERT_VER"
 _tier_regress and Android "$AND_ALERT_VER"
 IFS=$'\t' read -r TIER_N_URGENT TIER_N_RELEASE TIER_N_WATCH <<< "$(tier_counts "$TIERS_JSON")"
 TIER_N_URGENT=$(( ${TIER_N_URGENT:-0} + $(printf '%s' "$TIER_METRIC" | jq 'length') ))
-echo "  三档：🚨 ${TIER_N_URGENT} · ⏳ ${TIER_N_RELEASE:-0} · 👀 ${TIER_N_WATCH:-0}"
+echo "  三档：🚨 ${TIER_N_URGENT} · 🛠️已修未发版 ${TIER_N_RELEASE:-0} · 👀 ${TIER_N_WATCH:-0}"
 
 # ── 技术诊断报错（change crash-tech-diagnostics）─────────────────────────
 # 前一完整 MYT 日的 app_diagnostic 签名聚合（2026-12-20 起只取 PostHog；本地 GA4 历史行仍作基线，每个平台 × 版本 × 天取设备多的一边）；只进文档「五、技术诊断报错」与（激增日 / 取数失败时）卡片一行。
@@ -1910,13 +1965,13 @@ net_err|接口错误率 ${PERF_DAYS}d
 sessions|会话数 ${DAYS}d"
 ROW_DEFS="$ROW_DEFS_DOC"   # 兼容：verdict_line 等按全量行集合遍历
 
-blame_top() { # $1=plat $2=版本 → 「自家代码 12 人 · 三方 SDK 8 人」（卡片用，仅 owner 汇总）
+blame_top() { # $1=plat $2=版本 → 「自家代码 12 台 · 三方 SDK 8 台」（卡片用，仅 owner 汇总；installation_uuid 去重 = 台）
   local f="$TMP/blame-$1-$2.csv"
   [ -s "$f" ] || { printf ''; return 0; }
   csv2tsv < "$f" | awk -F'\t' 'NF>=4 { o=$1
       if (o=="DEVELOPER") o="自家"; else if (o=="THIRD_PARTY") o="三方"; else if (o=="SYSTEM") o="系统"
       u[o]+=$4 }
-    END { n=0; for (k in u) { printf "%s%s %s 人", (n++?" · ":""), k, u[k] } }'
+    END { n=0; for (k in u) { printf "%s%s %s 台", (n++?" · ":""), k, u[k] } }'
 }
 
 # 影响集中行：top 3 机型 + 各自受影响人数。突发状况的第一落点，做成表会再加 4 行。
@@ -1936,14 +1991,14 @@ card_focus_line() { # → markdown 若干行（无事件则空）
     [ -n "$best" ] || continue
     f="$TMP/dim-model-$pk-$best.csv"
     [ -s "$f" ] || continue
-    seg="$(csv2tsv < "$f" | awk -F'\t' 'NF>=6{printf "%s%s %s 人", (n++?" · ":""), $1, $3}')"
+    seg="$(csv2tsv < "$f" | awk -F'\t' 'NF>=6{printf "%s%s %s 台", (n++?" · ":""), $1, $3}')"
     [ -n "$seg" ] && out="${out:+$out
 }🎯 影响集中 ${pn} ${best}：$seg"
     # 系统版本：只给**崩溃率最高**的那个。⚠️ 该维度会话桶足够大（实测 2657/1221/715），率可靠；
     # 机型维度最大桶只有 75 会话，率不可靠——所以上面那行只给人数、这行才给率（design D5）。
     osf="$TMP/dim-os-$pk-$best.csv"
     if [ -s "$osf" ]; then
-      osseg="$(csv2tsv < "$osf" | awk -F'\t' 'NF>=6 && $5 != "" && $5+0 > mx {mx=$5+0; d=$1; u=$3} END{if(d!="") printf "%s %s%%（%s 人）", d, mx, u}')"
+      osseg="$(csv2tsv < "$osf" | awk -F'\t' 'NF>=6 && $5 != "" && $5+0 > mx {mx=$5+0; d=$1; u=$3} END{if(d!="") printf "%s %s%%（%s 台）", d, mx, u}')"
       [ -n "$osseg" ] && out="${out}
 🧩 系统版本最差 ${pn}：${osseg}"
     fi
@@ -2333,15 +2388,15 @@ if [ -n "$DIAG_L0_LINE" ]; then CARD_NOTES="${CARD_NOTES:+$CARD_NOTES
 }${DIAG_L0_LINE}"; fi
 
 if [ "${TIER_N_URGENT:-0}" -gt 0 ]; then HEADER_COLOR="red"; HEADER_VERDICT="${TIER_N_URGENT} 项需开发处理"
-elif [ "${TIER_N_RELEASE:-0}" -gt 0 ]; then HEADER_COLOR="orange"; HEADER_VERDICT="今日无需开发处理"
+elif [ "${FIX_N_PEND_NUM:-0}" -gt 0 ]; then HEADER_COLOR="orange"; HEADER_VERDICT="今日无需开发处理"
 else HEADER_COLOR="green"; HEADER_VERDICT="今日无需开发处理"; fi
-HEADER_TITLE="📊 ${DAY:5} $TS_HM 崩溃日报 · ${HEADER_VERDICT}"
+HEADER_TITLE="📊 崩溃日报 · ${DAY:5} $TS_HM · ${HEADER_VERDICT}"   # 与周报同一格式（用户 2026-12-21）
 HEADER_SUB="判定版本 iOS ${IOS_ALERT_VER:-—} · Android ${AND_ALERT_VER:-—}"
 SESS_FALLBACK_NOTE=""
 { [ "$SESS_IOS_FALLBACK" = 1 ] || [ "$SESS_AND_FALLBACK" = 1 ]; } && SESS_FALLBACK_NOTE="；⚠️ 放量回退批量表（可能停更）"
 HEALTH_IOS="$(health_md ios iOS)"; HEALTH_AND="$(health_md and Android)"
 HEALTH_FOOT="全版本 crash-free：iOS ${IOS_CF_ALL:-—}% · Android ${AND_CF_ALL:-—}% · 性能 ${PERF_DAYS}d：$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL") · 崩溃 ${CRASH_DAYS}d · 只给超阈值的数字上色，灯按平台分判"
-NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本合计值不输出。分档：🚨 = 修了仍在且近 %s 天仍有事件 / 新增·回归 ≥%s 台 / 长期 ≥%s 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥%s%%；⏳ = 代码已修、含修复的版本未上线；其余 👀。台数 = 报告版本内 FATAL 受影响安装。\n取数区间 性能 %sd：%s\n取数区间 放量 %sd：%s\n取数区间 崩溃 %sd：%s%s\nCrash-free=会话口径（与控制台的用户口径不可比，且为下界估计）· ANR 率与 Play 门槛口径不同 · 慢帧 >16ms / 冻结 >700ms 为帧级占比，判灯用平台整体值、最差页只作线索' \
+NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本合计值不输出。分档：🚨 = 复发且近 %s 天仍有事件 / 新增·回归 ≥%s 台 / 长期 ≥%s 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥%s%%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。\n取数区间 性能 %sd：%s\n取数区间 放量 %sd：%s\n取数区间 崩溃 %sd：%s%s\nCrash-free=会话口径（与控制台的用户口径不可比，且为下界估计）· ANR 率与 Play 门槛口径不同 · 慢帧 >16ms / 冻结 >700ms 为帧级占比，判灯用平台整体值、最差页只作线索' \
   "$VERSION_COUNT" "$CRASH_DAYS" "$TIER_NEW_MIN" "$TIER_LONG_MIN" "$PERF_REGRESS_PCT" \
   "$PERF_DAYS"  "$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL")" \
   "$DAYS"       "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$DAYS" "$ADOPTION_UNTIL")" \
@@ -2362,10 +2417,11 @@ fi
 
 CARD_JSON="$(jq -n \
   --arg hc "$HEADER_COLOR" --arg ht "$HEADER_TITLE" --arg hs "$HEADER_SUB" \
-  --argjson nu "${TIER_N_URGENT:-0}" --argjson nr "${TIER_N_RELEASE:-0}" --argjson nw "${TIER_N_WATCH:-0}" \
+  --argjson nu "${TIER_N_URGENT:-0}" --argjson nw "${TIER_N_WATCH:-0}" \
   --argjson tiers "$TIERS_JSON" --argjson metric "$TIER_METRIC" \
   --arg hi "$HEALTH_IOS" --arg ha "$HEALTH_AND" --arg hf "$HEALTH_FOOT" \
-  --argjson drill "$DRILL_ELEMS" --arg notes "$CARD_NOTES" --arg wx "$WATCH_EXTRA_TABLE" --arg nm "$NOTE_MD" '
+  --argjson drill "$DRILL_ELEMS" --arg notes "$CARD_NOTES" --arg wx "$WATCH_EXTRA_TABLE" --arg nm "$NOTE_MD" \
+  --arg tally "$TALLY_MD" --argjson fb "$FIX_BLOCK" --arg npend "${FIX_N_PEND:-0}" '
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
@@ -2384,8 +2440,8 @@ CARD_JSON="$(jq -n \
              icon_position:"right", icon_expanded_angle:-180},
      border:{color:"grey", corner_radius:"5px"}, padding:"6px 8px 6px 8px",
      elements:[{tag:"markdown", content:$md}]};
-  def tagof: if .fix_status == "修了仍在" and (.why | startswith("修了仍在")) then "修了仍在"
-             elif .life == "🆕新增" then "新增" elif .life == "🔁回归" then "回归" else "持续出现" end;
+  def tagof: if .fix_status == "修了仍在" and (.why | startswith("复发")) then "复发"
+             elif .life == "🆕新增" then "新增" elif .life == "🔁回归" then "回归" elif .life == "📈暴涨" then "暴涨" else "持续出现" end;
   # ⚠️ 尖括号换成 ‹›：`<init>` 被截断成 `<i` 后会被卡片 markdown 当标签吞掉
   def ttl: (if (.title // "") == "" then "（标题未取到）" else (.title | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) end);
   # 负责人行（change crash-owner-mention）：未判出（无 owner_mod）不出这一行；兜底与「未配置」都要说出来
@@ -2395,39 +2451,31 @@ CARD_JSON="$(jq -n \
                     + (if .owner_note == "平台兜底" then " · 模块负责人未配置，转平台兜底" else "" end) + "）")
            end;
   [$tiers[] | select(.tier == "urgent")] as $u
-  | [$tiers[] | select(.tier == "release")] as $r
   | [$tiers[] | select(.tier == "watch")] as $w
   | {schema:"2.0", config:{width_mode:"fill"},
      header:{template:$hc, title:{tag:"plain_text", content:$ht}, subtitle:{tag:"plain_text", content:$hs},
              text_tag_list:[
                {tag:"text_tag", text:{tag:"plain_text", content:"🚨 紧急 \($nu)"}, color:"red"},
-               {tag:"text_tag", text:{tag:"plain_text", content:"⏳ 等发版 \($nr)"}, color:"orange"},
+               {tag:"text_tag", text:{tag:"plain_text", content:"🛠️ 已修未发版 \($npend)"}, color:"orange"},
                {tag:"text_tag", text:{tag:"plain_text", content:"👀 观察 \($nw)"}, color:"neutral"}]},
      body:{elements:(
        [{tag:"markdown", content:"**🚨 紧急 · 开发要修**"}]
        + (if ($u | length) + ($metric | length) == 0
           then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 今日无需开发处理的崩溃</font>"}]
           else
-            # 理由去掉标签已经说过的开头（「修了仍在」「新增 · 」…），避免「「新增」 新增 · …」这种重复
+            # 理由去掉标签已经说过的开头（「复发」「新增 · 」…），避免「「新增」 新增 · …」这种重复
             [ $u[] | block("red-50";
-                "**\(pn) · \(ttl)** `\(.id[0:8])`\n<text_tag color=\u0027red\u0027>\(tagof)</text_tag> \(.why | sub("^(修了仍在：|新增 · |回归（曾消失又重现） · |暴涨 · |长期 · )"; ""))"
+                "**\(pn) · \(ttl)** `\(.id[0:8])`\n<text_tag color=\u0027red\u0027>\(tagof)</text_tag> \(.why | sub("^(复发：|新增 · |回归（曾消失又重现） · |暴涨 · |长期 · )"; ""))"
                 + (if (.by_ver // "") != "" then "\n" + g("7 天：" + .by_ver) else "" end) + who; (.url // "")) ]
             + [ $metric[] | block("red-50"; "**\(.title)**\n<text_tag color=\u0027red\u0027>\(.tag)</text_tag> \(.why)"; "") ]
           end)
-       + (if ($r | length) == 0 then [] else
-            [{tag:"markdown", content:"**⏳ 等发版 · 代码已修，催上线**", margin:"12px 0px 0px 0px"}]
-            + (if ($r[0].users // 0) > 0 then
-                 [ $r[0] | block("orange-50";
-                     "**\(pn) · \(ttl)** `\(.id[0:8])`\n<text_tag color=\u0027orange\u0027>7 天影响最大</text_tag> 7 天 \(.users) 台 · 修复：\(.fix_subject)"; (.url // "")) ]
-               else [] end)
-            + ( (if ($r[0].users // 0) > 0 then $r[1:] else $r end) as $rest
-                | if ($rest | length) == 0 then [] else
-                    [panel((if ($r[0].users // 0) > 0 then "其余 \($rest | length) 个 " else "代码已修 \($rest | length) 个 " end)
-                           + g("· 按 7 天台数排序");
-                       "| 平台 | Issue | 7天台数 | 修复 |\n|---|---|---|---|\n"
-                       + ([ $rest[] | "| \(pn) | \(lk) | \(.users) | \(.fix_subject | gsub("\\|"; "/")) |" ] | join("\n")))]
-                  end)
-          end)
+       # 🔧 修复进度：与周报同一段（core fix_progress_md；原「⏳ 等发版」并进来，已修未发版逐条在明细表里）
+       + [{tag:"markdown", content:("**🔧 修复进度**" + (if $fb.scope != "" then "　" + g($fb.scope) else "" end)), margin:"12px 0px 0px 0px"}]
+       + (if ($fb.lines | length) == 0 then [] else
+            [{tag:"markdown", content:([ $fb.lines[] | if .k == "grey" then g(.t) elif .k == "vopen" then .t + " " + g("· 明细见完整报告") else .t end ] | join("\n"))}] end)
+       + (if $fb.ptable == "" then [] else [panel("复发 / 已修未发版 " + g("· 点开看明细"); $fb.ptable)] end)
+       # 问题盘点：🔧 之后、👀 之前（与周报同一位置）。🚨 段仍在正文最前（spec 首屏三档）
+       + [{tag:"markdown", content:$tally, margin:"12px 0px 0px 0px"}]
        + (if ($w | length) == 0 and $wx == "" then [] else
             [{tag:"markdown", content:"**👀 观察 · 今天不用动**", margin:"12px 0px 0px 0px"},
              panel("观察 \($w | length) 项 " + g("· 点开看");
@@ -2438,7 +2486,7 @@ CARD_JSON="$(jq -n \
                + (if $wx != "" then (if ($w | length) > 0 then "\n\n" else "" end) + $wx else "" end))]
           end)
        + [{tag:"hr", margin:"12px 0px 4px 0px"},
-          {tag:"markdown", content:("**📈 健康度** " + g("判定版本 · 只给超阈值的数字上色"))},
+          {tag:"markdown", content:("**📈 健康度**　" + g("判定版本 · 只给超阈值的数字上色"))},
           {tag:"column_set", flex_mode:"none", horizontal_spacing:"8px",
            columns:[ ($hi, $ha) | select(. != "")
                      | {tag:"column", width:"weighted", weight:1, background_style:"grey-50",
@@ -2448,7 +2496,7 @@ CARD_JSON="$(jq -n \
        + (if $notes != "" then [{tag:"markdown", content:$notes, margin:"8px 0px 0px 0px"}] else [] end)
        + [{tag:"hr"},
           {tag:"div", text:{tag:"plain_text", content:$nm, text_size:"notation", text_color:"grey"}},
-          {tag:"markdown", content:"📄 [详情](__DETAIL_URL__) · 🗂 [崩溃跟踪索引](__INDEX_URL__) · 📁 [全部报告](__FOLDER_URL__)"}]
+          {tag:"markdown", content:"📄 [完整报告](__DETAIL_URL__) · 🗂 [崩溃跟踪索引](__INDEX_URL__) · 📁 [全部报告](__FOLDER_URL__)"}]
      )}}')"
 
 # markdown 回退视图（调试与 message.md；结构化卡片投递失败时人也能读）
@@ -2484,14 +2532,9 @@ _tm="$(printf '%s' "$TIER_METRIC" | jq -r '.[] | "- \(.title) — \(.tag)：\(.w
 [ -n "$_tm" ] && TIER_MD_URGENT="${TIER_MD_URGENT:+$TIER_MD_URGENT
 }$_tm"
 [ -n "$TIER_MD_URGENT" ] || TIER_MD_URGENT="✅ 今日无需开发处理的崩溃"
-TIER_MD_RELEASE="$(tier_md_list release)"
 TIER_MD_WATCH="$(tier_md_list watch)"
 HEALTH_MD_PLAIN="$(printf '%s\n\n%s' "$HEALTH_IOS" "$HEALTH_AND" | sed -e "s|<font color='grey'>||g" -e "s|<font color=[a-z']*>||g" -e 's|</font>||g')"
 # ⛔ 带全角 / `·` 的段落先条件赋值再拼接，禁 ${var:+…}（CLAUDE.md 硬约束：bash 3.2 会把多字节并进变量名）
-_md_rel=""; [ -n "$TIER_MD_RELEASE" ] && _md_rel="
-**⏳ 等发版 · 代码已修，催上线**
-${TIER_MD_RELEASE}
-"
 _md_watch=""; [ -n "$TIER_MD_WATCH" ] && _md_watch="
 **👀 观察 · 今天不用动**
 ${TIER_MD_WATCH}
@@ -2499,11 +2542,15 @@ ${TIER_MD_WATCH}
 [ -n "$WATCH_EXTRA" ] && _md_watch="${_md_watch}${WATCH_EXTRA}
 "
 CARD="**${HEADER_TITLE}**
-${HEADER_SUB} · 🚨 ${TIER_N_URGENT:-0} · ⏳ ${TIER_N_RELEASE:-0} · 👀 ${TIER_N_WATCH:-0}
+${HEADER_SUB} · 🚨 紧急 ${TIER_N_URGENT:-0} · 🛠️ 已修未发版 ${FIX_N_PEND:-0} · 👀 观察 ${TIER_N_WATCH:-0}
 
 **🚨 紧急 · 开发要修**
 ${TIER_MD_URGENT}
-${_md_rel}${_md_watch}
+
+${FIX_BLOCK_PLAIN}
+
+${TALLY_PLAIN}
+${_md_watch}
 **📈 健康度**
 ${HEALTH_MD_PLAIN}
 ${HEALTH_FOOT}
@@ -2615,12 +2662,12 @@ verdict_line() { # $1=plat $2=平台名 $3=V1 $4=V2
 
 # 分档列（change crash-report-attention-tiers）：明细表每行标出它进了哪一档，读者从表里也能对回首屏。
 # ⚠️ 只有报告版本集内的 issue 参与分档；「性能兜底」等补充列的版本不在其中，渲染「—」而不是「观察」。
-tier_cell() { # $1=完整 issue id → 🚨紧急 / ⏳等发版 / 👀观察 / —
+tier_cell() { # $1=完整 issue id → 🚨紧急 / 🛠️已修未发版 / 👀观察 / —
   local t
   t="$(printf '%s' "${TIERS_JSON:-[]}" | jq -r --arg i "$1" 'first(.[] | select(.id == $i) | .tier) // ""' 2>/dev/null || echo "")"
   case "$t" in
     urgent)  printf '🚨紧急';;
-    release) printf '⏳等发版';;
+    release) printf '🛠️已修未发版';;
     watch)   printf '👀观察';;
     *)       printf '—';;
   esac
@@ -2936,11 +2983,13 @@ REPORT="$STATE/reports/$DAY-daily.md"
   # 首屏 = 三档（change crash-report-attention-tiers；spec「首屏只回答单一问题」）。
   # ⛔ 下方「一、汇总」及之后各段一个不少——卡片敢只放要点的前提正是文档保持完备。
   printf '## 今日要点\n\n'
+  # 与周报同一骨架（用户 2026-12-21）：🚨 → 🔧 → 📋 → 👀
   printf '**🚨 紧急 · 开发要修**\n\n%s\n\n' "$TIER_MD_URGENT"
-  if [ -n "$TIER_MD_RELEASE" ]; then printf '**⏳ 等发版 · 代码已修，催上线**\n\n%s\n\n' "$TIER_MD_RELEASE"; fi
+  printf '%s\n\n' "$FIX_BLOCK_PLAIN"
+  printf '%s\n\n' "$TALLY_PLAIN"
   if [ -n "$TIER_MD_WATCH" ]; then printf '**👀 观察 · 今天不用动**\n\n%s\n\n' "$TIER_MD_WATCH"; fi
   if [ -n "$DRILL_MD" ]; then printf '**🔍 红灯下钻**\n\n%s\n\n' "$DRILL_MD"; fi
-  printf '> 分档规则：%s\n\n' "🚨 = 修了仍在且近 ${CRASH_DAYS} 天仍有事件 / 新增·回归 ≥${TIER_NEW_MIN} 台 / 长期 ≥${TIER_LONG_MIN} 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥${PERF_REGRESS_PCT}%；⏳ = 代码已修、含修复的版本未上线；其余 👀。台数 = 报告版本内 FATAL 受影响安装。"
+  printf '> 分档规则：%s\n\n' "🚨 = 复发且近 ${CRASH_DAYS} 天仍有事件 / 新增·回归 ≥${TIER_NEW_MIN} 台 / 长期 ≥${TIER_LONG_MIN} 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥${PERF_REGRESS_PCT}%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。"
 
   printf '## 一、汇总\n\n'
   printf '%s\n\n' "$STATUS_MD"
@@ -3164,16 +3213,17 @@ build_index() {
     # 修复状态（change crash-fix-release-status）：反扫 + 发版判定命中的 issue 显示「commit · 状态」，
     # 状态文案只走 fix_mark（全仓唯一定义）；未命中的保持模型反查的 commit / 两端各自的空值写法。
     # ⚠️ 图例早就写着「代码已修·未发版 / 已发版·观察中」，此前却没有任何代码产出它们——图例描述的东西表里看不到。
-    local _ix_fm='{}' _ix_id _ix_c _ix_st _ix_rc _ix_old _ix_state
+    local _ix_fm='{}' _ix_id _ix_c _ix_st _ix_rc _ix_old _ix_ver _ix_state
     if [ -s "${FIXMAP_L1:-}" ]; then
-      while IFS=$'\t' read -r _ix_id _ix_c _ix_st _ix_rc _ix_old; do
+      while IFS=$'\t' read -r _ix_id _ix_c _ix_st _ix_rc _ix_old _ix_ver; do
         [ -n "$_ix_id" ] || continue
         _ix_state="$(jq -r '.state // ""' "$STATE/issues/$_ix_id.json" 2>/dev/null || true)"
-        _ix_fm="$(jq -c --arg id "$_ix_id" --arg v "$_ix_c · $(fix_mark "$_ix_st" "$_ix_rc" "$_ix_old" "$_ix_state")" \
+        _ix_fm="$(jq -c --arg id "$_ix_id" --arg v "$_ix_c · $(fix_mark "$_ix_st" "$_ix_rc" "$_ix_old" "$_ix_state" "$_ix_ver")" \
                   '. + {($id): $v}' <<<"$_ix_fm")"
       # ⛔ 不得输出空字段：IFS=制表符会合并连续空字段、让后续字段左移
       done < <(jq -r '(.mapped // {}) | to_entries[] | [.key, .value.commit, .value.status,
-                       (.value.release_check // "ok"), ((.value.old_build_events // 0) | tostring)] | @tsv' \
+                       (.value.release_check // "ok"), ((.value.old_build_events // 0) | tostring),
+                       ((.value.verified // false) | tostring)] | @tsv' \
                  "$FIXMAP_L1" 2>/dev/null || true)
     fi
     jq -r --arg ipre "$(issue_url_prefix ios)" --arg apre "$(issue_url_prefix android)" --argjson fm "$_ix_fm" \
@@ -3206,8 +3256,9 @@ build_index() {
     fi
     printf '\n## 📖 修复状态图例\n\n| 标记 | 含义 | 判据（自动推导） |\n|---|---|---|\n'
     printf '| 🔴 未修 | 代码里找不到修复（仅 iOS，见上方说明） | `git log --grep=<issueId>` 无结果 |\n'
-    printf '| ⚠️ 修了仍在 | 含修复的包上仍有新事件——修复可能无效 | 修复提交之后，含修复的包上有事件 |\n'
+    printf '| ⚠️ 复发 | 含修复的包上仍有新事件——修复可能无效 | 修复提交之后，含修复的包上有事件 |\n'
     printf '| 📦 已发版待验 | 含修复的包已上线，其上无新事件；「旧包仍崩 N 次」是未升级用户 | iOS：修复后首次出现的上架包；Android：修复进了 main 或 V* 发版标签 |\n'
+    printf '| 🟢 已验证 | 已发版待验满 %s 天，含修复的包上仍 0 事件 | 流水线历史里首次判成已发版待验的日子算起 |\n' "$FIX_VERIFY_DAYS"
     printf '| 🛠️ 已修未发版 | 修复已提交，含修复的包尚未上线 | 上一行的「已上线」判据不成立 |\n'
     printf '| ❔ 发版判定不可得 | 本轮取数失败，沿用只比时间的结果 | 取数恢复后自动改判 |\n'
     printf '\n---\n数据源：BigQuery Crashlytics（事件级·版本过滤）+ Firebase Crashlytics（OPEN 对照·全版本）+ BigQuery Performance · 由 crash-daily.sh 自动生成\n'
@@ -3221,7 +3272,6 @@ tier_xml_paras() { # $1=档(urgent|release|watch)
   local emoji bg ttl items metric=""
   case "$1" in
     urgent)  emoji="🚨"; bg="light-red";    ttl="紧急 · 开发要修";;
-    release) emoji="⏳"; bg="light-yellow"; ttl="等发版 · 代码已修，催上线";;
     *)       emoji="👀"; bg="light-blue";   ttl="观察 · 今天不用动";;
   esac
   items="$(printf '%s' "$TIERS_JSON" | jq -r --arg t "$1" '.[] | select(.tier == $t)
@@ -3244,6 +3294,43 @@ tier_xml_paras() { # $1=档(urgent|release|watch)
   printf '</callout>\n'
   return 0
 }
+# 🔧 修复进度 → DocxXML（与卡片同一份 FIX_BLOCK，⛔ 不另筛条目）：黄色高亮框，原「⏳ 等发版」框的位置
+fix_block_xml() {
+  printf '<callout emoji="🔧" background-color="light-yellow">\n'
+  printf '%s' "$FIX_BLOCK" | jq -r '
+    "  <p><b>修复进度</b>" + (if .scope != "" then " <span text-color=\"gray\">" + (.scope | @html) + "</span>" else "" end) + "</p>",
+    (.lines[] | "  <p>" + (.t | gsub("\\*\\*"; "") | @html) + "</p>"),
+    (if (.vlist | length) > 0 then "  <p>该关未关明细："
+       + ([ ("ios", "android") as $p | [ .vlist[] | select(.plat == $p)
+              | if (.url // "") != "" then "<a href=\"" + (.url | @html) + "\">" + .id[0:8] + "</a>" else .id[0:8] end ]
+            | select(length > 0) | (if $p == "ios" then "iOS " else "Android " end) + join("、") ] | join("　")) + "</p>" else empty end),
+    (.prows[] | "  <p>" + ((if .plat == "ios" then "iOS" else "Android" end) | @html) + " "
+       + (if (.url // "") != "" then "<a href=\"" + (.url | @html) + "\">" + .id[0:8] + "</a>" else .id[0:8] end)
+       + " " + (.mark | @html) + " — " + ((.subject + " · " + .commit) | @html) + "</p>")' 2>/dev/null || true
+  printf '</callout>\n'
+  return 0
+}
+# 问题盘点 → DocxXML（change crash-report-issue-tally）：数字取 DAILY_TALLY，⛔ 不另算；表头、脚注文案与卡片同源（tally_md）
+tally_xml() {
+  local _sc _ft
+  if [ -z "$DAILY_TALLY" ]; then
+    printf '<p><b>📋 问题盘点</b> <span text-color="gray">⚠️ 本轮计算失败（不是「没有问题」）</span></p>\n'; return 0
+  fi
+  _sc="$(printf '%s' "$TALLY_SCOPE" | xesc)"
+  printf '<p><b>📋 问题盘点</b> <span text-color="gray">%s</span></p>\n' "$_sc"
+  # 行取 tally_md 的竖表（表头、分隔行之外的 `| 行名 | iOS | Android |`），⛔ 不在这里另写行名
+  printf '%s\n' "$TALLY_PLAIN" | awk -F' [|] ' '/^\| / && !/^\| 状态 \|/ && !/^\|---/ {
+      gsub(/^\| /, "", $1); gsub(/ \|$/, "", $3); gsub(/"/, "\"\"")
+      printf "\"%s\",\"%s\",\"%s\"\n", $1, $2, $3 }' > "$TMP/tally.csv" 2>/dev/null || : > "$TMP/tally.csv"
+  xml_csv_table "$TMP/tally.csv" '状态,iOS,Android' '1,2,3'
+  # 脚注取 tally_md 的灰字行（标题与表格之外的行），⛔ 不在这里再写一份文案
+  _ft="$(printf '%s\n' "$TALLY_PLAIN" | awk 'NR > 1 && NF && !/^\|/')"
+  # ⚠️ 循环体用 if 不用 `[ ] && …`：末行为空时 && 链返回 1，整条管道在 set -e 下会触发 ERR trap 发假故障卡
+  while IFS= read -r _l; do
+    if [ -n "$_l" ]; then printf '<p><span text-color="gray">%s</span></p>\n' "$(printf '%s' "$_l" | xesc)"; fi
+  done <<< "$_ft"
+  return 0
+}
 build_report_xml() {
   local v p pn tone emoji bg border
   REPORT_XML="$PUBLISH_DIR/docs/daily.xml"
@@ -3251,12 +3338,14 @@ build_report_xml() {
   else tone="无异常"; emoji="✅"; bg="light-green"; border="green"; fi
   {
     printf '<title>崩溃 &amp; 性能日报 · %s %s</title>\n' "$DAY" "$TS_HM"
-    # 首屏 = 三档（change crash-report-attention-tiers）：🚨 红 / ⏳ 黄 / 👀 蓝三个高亮框。
+    # 首屏 = 🚨 红 / 🔧 黄 / 👀 蓝三个高亮框（change crash-report-attention-tiers；🔧 取代 ⏳，change crash-report-issue-tally）。
     # ⚠️ 底色只用仓库里实际渲染过的三种（light-red / light-yellow / light-blue）——DocxXML 的颜色名
     #    在 lark-cli 包里查不到清单，用没验证过的名字可能让整份文档建不出来。
     printf '<h1>今日要点</h1>\n'
+    # 与卡片、周报同一骨架（用户 2026-12-21）：🚨 → 🔧 → 📋 → 👀
     tier_xml_paras urgent
-    tier_xml_paras release
+    fix_block_xml
+    tally_xml
     tier_xml_paras watch
     if [ -n "$DRILL_MD" ]; then
       printf '<callout emoji="🔍" background-color="light-blue">\n'

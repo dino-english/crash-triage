@@ -44,14 +44,14 @@ tier_classify() {
         | (if (stt($i) == "MUTED") then {tier:"watch", why:"已静音"}
            elif ok($i) and fs($i) == "修了仍在" and $u > 0 then
              {tier:"urgent",
-              why:("修了仍在：修复 " + cmt($i)
+              why:("复发：修复 " + cmt($i)
                    + (if fin($i) != "" then " 已随 " + fin($i) + " 发版" else " 已发版" end)
                    + "，新包仍崩")}
            elif ok($i) and fs($i) == "已修未发版" then {tier:"release", why:"代码已修，含修复的版本未上线"}
-           elif ok($i) and fs($i) == "已发版待验" then {tier:"watch", why:"已发版待验"}
+           elif ok($i) and fs($i) == "已发版待验" then {tier:"watch", why:(if (fx($i).verified // false) then "已验证" else "已发版待验" end)}
            else
-             # 走到这里 = 无修复映射，或有映射但发版判定不可得。⛔ 后者不能说「未修复」。
-             (if ($m[$i] != null) and (ok($i) | not) then "修复发版判定不可得 · " else "未修复 · " end) as $fx
+             # 走到这里 = 无修复映射，或有映射但发版判定不可得。⛔ 后者不能说「未修」。
+             (if ($m[$i] != null) and (ok($i) | not) then "修复发版判定不可得 · " else "未修 · " end) as $fx
              | if ($life == "🆕新增" or $life == "🔁回归" or $life == "📈暴涨") and $u >= $nmin then
                  {tier:"urgent", why:((if $life == "🆕新增" then "新增" elif $life == "📈暴涨" then "暴涨" else "回归（曾消失又重现）" end) + " · " + $fx + "7 天 \($u) 台")}
                elif $u >= $lmin then
@@ -117,6 +117,107 @@ priorities_validate() {
 # tier_counts：$1=tier_classify 的输出 → "urgent<TAB>release<TAB>watch"
 tier_counts() {
   printf '%s' "$1" | jq -r '[([.[]|select(.tier=="urgent")]|length), ([.[]|select(.tier=="release")]|length), ([.[]|select(.tier=="watch")]|length)] | @tsv'
+}
+
+# issue_tally：本期问题盘点（change crash-report-issue-tally）——卡片「📋 问题盘点」表的全部数字。
+#   $1 = 本期 issue 列表 JSON [{plat:"ios|android", id}]：**本期有 FATAL 事件**的 issue
+#        （日报 = 报告版本集近 7 天；周报 = 数据层快照近 7 天全版本）。
+#        ⛔ 不含 🔧 修复进度里无事件的已修未发版条目——「总数」答的是「本期冒出来多少个问题」（用户 2026-12-21 定）
+#   $2 = fixmap JSON（整份，取 .mapped；没有 mapped 键 = 反扫整体不可用；platform_unavailable 列出不可用的端）
+#        条目带 verified（fix_verify_annotate 判出）时「已发版待验」拆出「已验证」
+#   $3 = 开关状态映射 {<id>: OPEN|CLOSED|MUTED}
+#   $4 = 生命周期基准 {<id>: {first, last}}（issue-seen.json；{} 时不判年龄）
+#   $5 = 今天 YYYY-MM-DD   $6 = 待修年龄门槛（天）
+#   $7 = 取数被截断的端 JSON 数组（如 ["ios"]；可省 = []）：该端 issue 列表达到 SQL 的 LIMIT，总数只是下限
+# → {"ios":{scan_ok,capped,total,todo,unfixed,recur,fixed,pend,wait,verified,unsure,muted,old:[{id,first,days}]}, "android":{…}}
+#   ⛔ scan_ok=false（该端反扫不可用）时修复相关各格无意义：没有映射不等于没修，
+#      呈现处必须写「—」，⛔ 不得把全部 issue 报成「待修」。
+# 分桶：一个 issue 只进一桶。total = todo + fixed + muted；todo = unfixed + recur；fixed = pend + wait + verified + unsure。
+#   🔕 MUTED                              → muted：人做过「不处理」的决定，⛔ 不算已修也不算待修
+#   无修复映射                            → unfixed（🔴 未修）
+#   修了仍在（release_check ok）          → recur（⚠️ 复发）。复发 = 修复上线后新包仍崩（用户 2026-12-21 定），⊂ 待修
+#   已修未发版（ok）                      → pend（🛠️）
+#   已发版待验（ok），verified / 否        → verified（🟢）/ wait（📦）
+#   有映射但发版判定不可得 / 其他态       → unsure（❔，计入已修）：有修复提交，但复发与否判不了，⛔ 不得算成「未复发」
+#   ⛔ 复发不用生命周期「🔁回归」（上一轮窗口无事件、本轮重现）：低频 issue 每周零星 1 次就会被算进去，
+#      2026-12-21 周报 5 个回归里只有 1 个是修过又崩。
+#   old = 待修里「首次纳入」距今 ≥ $6 天的，按天数降序。首次纳入是流水线基准的 first（最早 2026-08-19），
+#         ⛔ 不是 Crashlytics 的首次发生；基准里没有的（周中新冒出来的）不判年龄。
+issue_tally() {
+  jq -cn --argjson iss "$1" --argjson fm "$2" --argjson st "$3" --argjson seen "$4" \
+         --arg today "$5" --argjson age "$6" --argjson cap "${7:-[]}" '
+    ($fm.mapped // {}) as $m
+    | (if ($fm | has("mapped")) then ($fm.platform_unavailable // []) else ["ios", "android"] end) as $unav
+    | ($today | strptime("%Y-%m-%d") | mktime) as $t0
+    | def bucket($i):
+        ($m[$i] // null) as $f
+        | if ($st[$i] // "") == "MUTED" then "muted"
+          elif $f == null then "unfixed"
+          elif ($f.release_check // "ok") != "ok" then "unsure"
+          elif $f.status == "修了仍在" then "recur"
+          elif $f.status == "已修未发版" then "pend"
+          elif $f.status == "已发版待验" then (if ($f.verified // false) then "verified" else "wait" end)
+          else "unsure" end;
+      def days($d): (($t0 - ($d | strptime("%Y-%m-%d") | mktime)) / 86400 | floor);
+      def one($k):
+        [ $iss[] | select(.plat == $k) | .id ] | unique as $ids
+        | [ $ids[] | {id:., b:bucket(.)} ] as $r
+        | def n($bs): [ $r[] | select(.b as $b | $bs | index($b)) ] | length;
+          { scan_ok: ($unav | index($k) | not), capped: (($cap | index($k)) != null),
+            total: ($r | length),
+            todo: n(["unfixed", "recur"]), unfixed: n(["unfixed"]), recur: n(["recur"]),
+            fixed: n(["pend", "wait", "verified", "unsure"]),
+            pend: n(["pend"]), wait: n(["wait"]), verified: n(["verified"]), unsure: n(["unsure"]),
+            muted: n(["muted"]),
+            old: ([ $r[] | select(.b == "unfixed" or .b == "recur") | .id as $i
+                    | ($seen[$i].first // "") as $fs
+                    | select($fs | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+                    | {id:$i, first:$fs, days:days($fs)} | select(.days >= $age) ]
+                  | sort_by(-.days, .id)) };
+    {ios: one("ios"), android: one("android")}'
+}
+
+# tally_md：issue_tally 的输出 → 卡片 / 文档共用的 markdown 表 + 脚注（change crash-report-issue-tally）
+#   $1 = issue_tally 输出  $2 = 范围说明（如「最新 2 版 · 近 7 天 FATAL」）$3 = 待修年龄门槛（天）
+#   $4 = 待修年龄明细是否列 id（1 列 / 空不列）
+# ⛔ 卡片、群消息、文档三处只调这一个函数：表头与脚注写两份必然漂（F35 同形）。
+# 竖表「状态 × 平台」（用户 2026-12-21 定「计数只留一处」）：行名与 🔧 修复进度、台账处置状态同一套状态词，
+#   平台分列（排版铁律 1）。待修 / 已修是小计行，子状态行前缀「└」。❔ / 🔕 两行只在有值时出现。
+# ⚠️ 两端都 0 个 issue 也照样出表——0 是信息，空表会被读成取数失败。
+tally_md() {
+  # $5 = 已验证判定状态 ok|short|failed（缺省 ok）：failed 时 🟢 行写「—」并在脚注说明，⛔ 不显示成「已验证 0」
+  #      （D5：只显示 0 会被读成修复全没生效）；short 时照常给数并注明会少判。
+  jq -rn --argjson t "$1" --arg scope "$2" --argjson age "$3" --arg ids "${4:-}" --arg vs "${5:-ok}" '
+    def cell($k; $f): $t[$k] as $x
+      | if $f == "total" then (if $x.capped then "≥\($x.total)" else "\($x.total)" end)
+        elif ($x.scan_ok | not) then "—"
+        elif $f == "verified" and $vs == "failed" then "—"
+        else "\($x[$f])" end;
+    def row($lab; $f): "| \($lab) | \(cell("ios"; $f)) | \(cell("android"; $f)) |";
+    def has_any($f): ($t.ios[$f] // 0) + ($t.android[$f] // 0) > 0;
+    def foot:
+      [ ("ios", "android") as $k | $t[$k] as $x | (if $k == "ios" then "iOS" else "Android" end) as $n
+        | (if $x.capped then "⚠️ \($n) 本期 issue 达到取数上限，表中各数都是下限" else empty end),
+          (if ($x.scan_ok | not) then "⚠️ \($n) 修复反扫不可用，待修 / 已修判不了（不是「全部待修」）" else empty end),
+          (if $x.scan_ok and ($x.old | length) > 0 then
+             "\($n) 待修 ≥\($age) 天 \($x.old | length) 个"
+             + (if $ids == "1" then "：" + ([ $x.old[] | "\(.id[0:8])（纳入 \(.days) 天）" ] | join("、")) else "" end)
+           else empty end) ];
+    def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
+    "**📋 问题盘点**　" + g($scope) + "\n\n"
+    + "| 状态 | iOS | Android |\n|---|---|---|\n"
+    + ([ row("本期 issue"; "total"),
+         row("待修"; "todo"), row("└ 🔴 未修"; "unfixed"), row("└ ⚠️ 复发"; "recur"),
+         row("已修"; "fixed"), row("└ 🛠️ 已修未发版"; "pend"), row("└ 📦 已发版待验"; "wait"), row("└ 🟢 已验证"; "verified"),
+         (if has_any("unsure") then row("└ ❔ 发版判定不可得"; "unsure") else empty end),
+         (if has_any("muted") then row("🔕 已静音"; "muted") else empty end) ] | join("\n")) + "\n\n"
+    + ([ "复发 = 修复上线后新包仍崩 · 已修 = 有修复提交且没有复发"
+         + (if has_any("unsure") then " · ❔ = 有修复提交，但发版判定不可得，复发未判" else "" end)
+         + (if has_any("muted") then " · 🔕 不计待修 / 已修" else "" end) ]
+       + (if $vs == "failed" then ["⚠️ 已验证本轮计算失败：🟢 行写「—」，这些修复计在 📦 已发版待验里（不是「修复没生效」）"]
+          elif $vs == "short" then ["🟢 已验证：发版判定历史不足，会少判"] else [] end)
+       + foot
+       | map(g(.)) | join("\n"))'
 }
 
 # perf_regressed：性能版本退化判定（design Q3）。

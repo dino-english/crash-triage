@@ -855,6 +855,18 @@ URL_INDEX="$(publish_doc "$INDEX_XML" … xml "$INDEX_FILE")"   # 发布 XML 版
 **防复发**：⚠️ `fill` 之后必须问一句「我发布的是不是我刚填的那个文件」；
 ⛔ 判据不能是「产物里还有没有占位符」——渲染层会把非法值吃掉。
 
+### F80 · 同步提交搬运了修复提交的正文，反扫把已上线的修复翻回「已修未发版」（2026-12-21，change `crash-report-issue-tally` D10）
+
+**事实**：iOS 12-21 11:21、11:49 两个 `chore(merge)` squash 提交（`9a4f2bd3a`、`edb356077`，把 main 同步进 dev-2.4.0，单父提交，不是真合并）的正文原样带着原修复提交的「关联 Crashlytics 04deebf6… / b81cdd71…」。反扫取最新一条命中当代表，代表从原修复（已在发版包里）换成了这两个还没发版的同步提交，两条 issue 从「已发版待验」翻成「已修未发版」。本机用生产 STATE 副本单独跑反扫 + 发版判定时发现；生产 12-22 08:30 那一轮 fetch 到它们就会翻。近 180 天只有这 2 个（各有一份 origin 改写副本）。
+
+**为什么会重犯**：每次把 main 同步进版本分支、squash 时保留原提交正文，都会再搬一次 issue id。`--no-merges` 只挡得住真合并（双父），挡不住单父的 squash 同步提交。
+
+**已修**：`scan-fix-commits.sh` 用 `git log --no-merges`，并按 subject 跳过 `chore(merge)`。`bin/test/fn-fix-scan.sh` ⑪（chore(merge) 搬运）⑫（合并提交）在旧代码上变红，⑬ 自检夹具里确实造出了这两种提交。
+
+**代价**：真有人把修复写在 `chore(merge)` 提交里会漏判，近 180 天实测 0 例。
+
+**谁会发现**：⚠️ 只认 `chore(merge)` 这一种 subject。同步提交换了写法（`merge:`、`sync:`、`Merge branch` 的 squash 版），夹具抓不到，🔇。症状是某条修复的代表提交突然换成一个更新、正文里还搬着别的提交说明的提交，状态从「已发版待验」退回「已修未发版」。看到这种倒退，先查代表提交是不是同步提交。
+
 ### F79 · 上游导出把事件排除，一侧恒为 0 被当成断数反复报（2026-12-20，change `crash-diag-posthog-only`）
 
 **事实**：GA4 到 BigQuery 的导出设置（Admin API `properties/538991439/bigQueryLinks` 的 `excludedEvents`）从 12-17 的日表起排除了 `screen_view` 和 `app_diagnostic`：`events_20261216` 还有 63,675 条 `app_diagnostic`，`events_20261217` 起 0 条；其余事件照常（12-19 iOS 328,807 条、Android 251,142 条）。谁改的、为什么改查不到：只读服务账号查 `searchChangeHistoryEvents` 返回 403。GA4 一侧的心跳 12-17 共 1735 条，12-18 只有 16 个小时有、共 609 条，12-19 只剩 2 个小时、共 11 条，都是实时表的尾巴。L0 从 12-18 17:00 起有 22 个小时判成「GA4 一侧数据缺失」，按 6 小时去重往日报群发了 5 张卡（12-18 17:00、23:00，12-19 05:00、11:00，12-20 00:00）。12-20 的 L1 判「疑似断数 ga4@2026-12-19」，「五、技术诊断报错」降级成「取数失败」，PostHog 那边的 346 行也没展示出来。

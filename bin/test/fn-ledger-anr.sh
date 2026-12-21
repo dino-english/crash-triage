@@ -116,7 +116,7 @@ h_assert_contains "$out" '🔕已静音（abc12345）' '⛔ MUTED 单独成态�
 STATES_JSON='{}'
 echo '{"mapped":{}}' > "$_T/fixmap.json"
 out="$(h_run build_rows Android android ANR)"
-h_assert_contains "$out" '| 未处理 |' '无命中 → 未处理'
+h_assert_contains "$out" '| 未修 |' '无命中 → 未修'
 h_assert_absent  "$out" 'abc12345'   '⛔ 不得残留上一次的修复信息'
 
 h_summary

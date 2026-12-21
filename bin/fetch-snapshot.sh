@@ -152,7 +152,7 @@ fix_commit 用 git -C 仓库 log --oneline --all --grep="完整id" 反查，找�
 ④ ${OUT_DIR}/priorities.json —— 与 report.md 风险分级**一致**的机器可读优先级清单（写完 ② 再写），结构严格如下：
 [{"issue_id":"32位hex","platform":"ios 或 android","priority":"P0 或 P1 或 P2","action":"下一步动作，40 字以内","why":"为什么是这个优先级，40 字以内"}]
 P0 = 本周必须有人动手；P1 = 本周应处理；P2 = 观察 / 先取证。只收 ① 里出现过的 issue，用完整 32 位 id；
-没有需要处理的写 []。周报卡片的「本周必修」直接取自这个文件，写错 id 的条目会被丢弃。
+没有需要处理的写 []。周报卡片的「🚨 紧急 · 开发要修」直接取自这个文件，写错 id 的条目会被丢弃。
 
 ③ ${FACT_CACHE_POLICY}
 

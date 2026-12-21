@@ -121,3 +121,67 @@ issue_url_prefix() { # $1=平台键 → stdout: URL 前缀（平台无效则空�
   printf 'https://console.firebase.google.com/v1/appid/project/%s/crashlytics/app/%s/issues/' \
     "$FIREBASE_PROJECT" "$_app"
 }
+
+# ── 🔧 修复进度的外壳层（change crash-report-issue-tally；L1 / L2 同一骨架，用户 2026-12-21 定）──
+# 已验证门槛：「已发版待验」上线满这么多天、含修复的包上 0 事件 → 🟢 已验证。
+# ⚠️ runs/ 只留 30 天（cleanup_old_runs），门槛必须 < 30；改保留期之前先看这里。
+FIX_VERIFY_DAYS=14
+
+# fix_verify_apply：给 fixmap 文件就地加 verified / released_since（status 不动——分档、告警、四态判定照旧）。
+#   $1 = fixmap 文件  $2 = 今天 YYYY-MM-DD
+#   「上线日」取流水线自己的历史：$STATE/runs/<日>/L1|L2/<时刻>/fixmap.json 里同一 issue 同一修复提交
+#   最早一次判成「已发版待验」的跑批日（core fix_release_first_seen）。⛔ 不新增 BigQuery 查询。
+# 设全局 VERIFY_STATE：ok / short（历史不足门槛天数，已验证会少判）/ failed（算不出来）；VERIFY_FIRST = 历史最早日。
+#   ⛔ 后两种呈现处要明说，不能只显示「🟢 已验证 0」——那会被读成「修复全都没生效」。
+# ⛔ 失败只降级，不 return 非零：调用方在 set -e 下。
+# shellcheck disable=SC2034  # VERIFY_STATE / VERIFY_FIRST 是输出给调用方（L1 / L2）读的全局变量
+fix_verify_apply() {
+  local _f="$1" _day="$2" _hist="" _map="" _out=""
+  VERIFY_STATE=failed; VERIFY_FIRST=""
+  [ -s "$_f" ] || return 0
+  _hist="$(trap - ERR; for _rf in "$STATE"/runs/*/L[12]/*/fixmap.json; do
+      [ -s "$_rf" ] || continue
+      _rd="${_rf#"$STATE"/runs/}"; _rd="${_rd%%/*}"
+      jq -c --arg d "$_rd" '{day: $d, mapped: (.mapped // {})}' "$_rf" 2>/dev/null || true
+    done | jq -cs . 2>/dev/null)" || _hist=""
+  if [ -n "$_hist" ]; then
+    _map="$(trap - ERR; fix_release_first_seen "$_hist" 2>/dev/null)" || _map=""
+    VERIFY_FIRST="$(trap - ERR; jq -r 'map(.day) | min // ""' <<<"$_hist" 2>/dev/null)" || VERIFY_FIRST=""
+  fi
+  if [ -n "$_map" ]; then
+    _out="$(trap - ERR; fix_verify_annotate "$(cat "$_f")" "$_map" "$_day" "$FIX_VERIFY_DAYS" 2>/dev/null)" || _out=""
+  fi
+  if [ -n "$_out" ] && jq -e '.mapped | type == "object"' <<<"$_out" >/dev/null 2>&1; then
+    printf '%s\n' "$_out" > "$_f"
+    VERIFY_STATE=ok
+    if [ -z "$VERIFY_FIRST" ] || ! jq -en --arg a "$VERIFY_FIRST" --arg b "$_day" --argjson n "$FIX_VERIFY_DAYS" \
+        '(($b | strptime("%Y-%m-%d") | mktime) - ($a | strptime("%Y-%m-%d") | mktime)) / 86400 >= $n' >/dev/null 2>&1; then
+      VERIFY_STATE=short
+    fi
+  fi
+  return 0
+}
+
+# fix_progress_build：fixmap 文件 + 开关状态 → 修复进度条目 JSON（core fix_progress_md 的输入）。
+#   $1 = fixmap 文件（不存在 / 空 → []）  $2 = 开关状态映射 {<id>: OPEN|CLOSED|MUTED}
+#   mark 取 core fix_mark（状态 → 文案的全仓唯一定义），url 取 issue_url。
+#   ⛔ 字段都不输出空串再读回：IFS 合并空字段会让后面的列错位（同 _chg_rows）。
+fix_progress_build() {
+  local _f="$1" _states="${2:-}" _out='[]' _fi _fp _fs _fc _frc _fo _fver _fct _fsub _fst
+  [ -n "$_states" ] || _states='{}'
+  [ -s "$_f" ] || { printf '[]'; return 0; }
+  while IFS=$'\t' read -r _fi _fp _fs _fc _frc _fo _fver _fct _fsub; do
+    [ -n "$_fi" ] || continue
+    _fst="$(printf '%s' "$_states" | jq -r --arg k "$_fi" '.[$k] // ""' 2>/dev/null || true)"
+    _out="$(printf '%s' "$_out" | jq -c --arg i "$_fi" --arg p "$_fp" --arg s "$_fs" --arg st "$_fst" \
+      --arg m "$(fix_mark "$_fs" "$_frc" "$_fo" "$_fst" "$_fver")" --arg c "$_fc" --arg sub "$_fsub" --arg url "$(issue_url "$_fp" "$_fi")" \
+      --arg ver "$_fver" --arg ct "$_fct" --arg rc "$_frc" \
+      '. + [{id:$i, plat:$p, status:$s, state:$st, mark:$m, commit:$c, subject:$sub, url:$url,
+             verified:($ver == "true"), ct:($ct | tonumber? // 0), rc:$rc}]')"
+  done < <(jq -r '(.mapped // {}) | to_entries[]
+      | [.key, (.value.platform // ""), (.value.status // ""), (.value.commit // "-"),
+         (.value.release_check // "ok"), ((.value.old_build_events // 0) | tostring),
+         ((.value.verified // false) | tostring), ((.value.commit_epoch // 0) | floor | tostring),
+         ((.value.subject // "") | split("\n")[0] | .[0:60])] | @tsv' "$_f" 2>/dev/null || true)
+  printf '%s' "$_out"
+}

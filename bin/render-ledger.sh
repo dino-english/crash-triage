@@ -146,11 +146,13 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
       # 基准的 first 优先：issue 消失后从现状表掉出，$p 随之为空，
       # 只看 $p 会把回归的 issue 记成「今天首次纳入」。
       first_seen: ($s.first // $p.first_seen // $day),
-      # 处置状态：反扫命中优先；否则保留历史结论；否则「未处理」（5.7：反扫只改这两列，不碰备注）
+      # 处置状态：反扫命中优先；否则保留历史结论；否则「未修」（5.7：反扫只改这两列，不碰备注）
+      # 显示名「复发」（change crash-report-issue-tally，用户 2026-12-21 定，与卡片同一叫法）：
+      #   fixmap 的 status 值仍是「修了仍在」，只在这里换显示名；旧台账沿用的「未处理」「修了仍在…」同样换掉。
       # ⛔ **已关闭优先于反扫结论**（失效模式 R4）：反扫读的是永久保留的事实层缓存，
       #    关掉的 issue 永远留在里面，不加这一层就会把 CLOSED 的标成「已修待验」，
       #    让人去跟进已经关掉的问题。2026-09-11 实测：台账 6 条已修待验中 4 条已 CLOSED。
-      # ⛔ **MUTED 是第三态，不得与 CLOSED 合并也不得落进「未处理」**
+      # ⛔ **MUTED 是第三态，不得与 CLOSED 合并也不得落进「未修」**
       #    （change crash-issue-state-visibility，2026-09-22 实测存在）：
       #    CLOSED 是「认为已了结」，MUTED 是「知情并主动不处理」——压成一格
       #    会让被静音的问题反复被推给人跟进，正是 R4 那个 bug 的镜像。
@@ -162,18 +164,25 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
                     # 「已发版待验」带旧包次数——处置相同（等升级），但量级要看得见。
                     # ⚠️ 无 release_check 字段（旧 fixmap / 夹具）按 ok 处理，原样透传。
                     elif $fix != null then
-                      (if ($fix.release_check // "ok") != "ok" then "\($fix.status)·发版判定不可得"
-                       elif $fix.status == "已发版待验" and (($fix.old_build_events // 0) > 0)
-                         then "已发版待验·旧包仍崩 \($fix.old_build_events) 次"
-                       else $fix.status end)
+                      # 已验证（change crash-report-issue-tally）：「已发版待验」的子集，周报 fix_verify_annotate 判出；
+                      # 无 verified 字段（L1 不判 / 旧 fixmap / 夹具）= false，行为与改前逐字节相同。
+                      (($fix.status | if . == "修了仍在" then "复发" elif . == "已修待验" then "已修" else . end)) as $fst |
+                      (if ($fix.release_check // "ok") != "ok" then "\($fst)·发版判定不可得"
+                       elif $fix.status == "已发版待验" then
+                         (if ($fix.verified // false) then "已验证" else "已发版待验" end)
+                         + (if (($fix.old_build_events // 0) > 0) then "·旧包仍崩 \($fix.old_build_events) 次" else "" end)
+                       else $fst end)
                     # ⛔ 开关状态派生的值（✅已关闭 / 🔕已静音）**不沿用**：它们每轮按 $states 重算，
                     #    走到这里说明本轮已不是 CLOSED / MUTED——沿用就是把重新打开的 issue 显示成已了结
                     #    （R4 的镜像）。2026-09-28 实测 8101c07c：09-21 CLOSED → 09-28 OPEN（F63）。
                     elif $p.disposition != null and $p.disposition != ""
                          and ($p.disposition | test("^(✅已关闭|🔕已静音)") | not) then
                       # 旧两态的「已修待验」在四态下有歧义（可能未发版，也可能已发版）——沿用时标明是旧口径
-                      ($p.disposition | if . == "已修待验" then "已修待验（旧口径）" else . end)
-                    else "未处理" end),
+                      ($p.disposition | if . == "已修待验" then "已修待验（旧口径）"
+                                         elif . == "未处理" then "未修"
+                                         elif startswith("修了仍在") then "复发" + ltrimstr("修了仍在")
+                                         else . end)
+                    else "未修" end),
       # 三态（spec crash-perf-issue-lifecycle）。⚠️ $s.last 是**上一轮**的值——
       # 基准提升发生在渲染之后，此处读到的还没被刷成今天。
       status_badge: (
@@ -289,7 +298,7 @@ for plat_key_label in "ios:iOS" "android:Android"; do
   done < <(jq -r --arg k "$key" '(.[$k].spiked // [])[] | [.id, .title, .events] | @tsv' "$DIFF_FILE" 2>/dev/null || true)
 done
 
-# 反扫命中的状态变更（已修待验/修了仍在）也进时间线——这是台账真正的价值：结论随代码事实更新
+# 反扫命中的状态变更（已发版待验/复发等）也进时间线——这是台账真正的价值：结论随代码事实更新
 while IFS=$'\t' read -r id plat status commit subject; do
   [ -n "$id" ] || continue
   # ⚠️ 已关闭的 issue 仍然进时间线（修复发生过是事实），但**不得**写成「已修待验」——
@@ -300,8 +309,12 @@ while IFS=$'\t' read -r id plat status commit subject; do
   add_line "🛠️ [$plat] $status ${subject}（${commit}，issue ${id:0:8}）"
 # ⛔ 发版判定不可得的条目**不进时间线**（change crash-fix-release-status，design D6）：它的 status 是只比时间的
 #    回退值，写进去就是一条永久的「事实」，下一轮判定恢复后又写一条相反的——时间线只追加、不修改。
+# 已验证与现状表同一写法（change crash-report-issue-tally）
 done < <(jq -r '.mapped // {} | to_entries[] | select((.value.release_check // "ok") == "ok")
-                | [.key, .value.platform, .value.status, .value.commit, .value.subject] | @tsv' "$FIXMAP" 2>/dev/null || true)
+                | [.key, .value.platform,
+                   (if .value.status == "已发版待验" and (.value.verified // false) then "已验证"
+                    elif .value.status == "修了仍在" then "复发" else .value.status end),
+                   .value.commit, .value.subject] | @tsv' "$FIXMAP" 2>/dev/null || true)
 
 # ── ④ 更新后的生命周期基准 ─────────────────────────────
 # first 的取值与表格行逐字相同（基准的 first 优先，其次上一版表格的首次纳入，最后本轮日期）。

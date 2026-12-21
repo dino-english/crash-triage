@@ -66,7 +66,8 @@ scan_repo() { # $1=仓库路径 $2=平台标签
   # %at = 作者时间的 epoch 秒，给第 3 步做状态判定用（⛔ 不拿 %aI 字符串比：带 +08:00，事件是 UTC）
   # %ct = 提交时间，给发版判定用（change crash-fix-release-status）：cherry-pick 保留作者时间、
   #       刷新提交时间，「修复何时进了这条分支」看的是后者——用作者时间会把不含修复的包算成含修复。
-  git -C "$repo" log --all --grep='\[crash:' --grep='[Cc]rashlytics' --since="${WINDOW} days ago" \
+  # --no-merges：合并提交不是修复，被合入的原提交本身就在 --all 里（同理见下方 chore(merge)）。
+  git -C "$repo" log --all --no-merges --grep='\[crash:' --grep='[Cc]rashlytics' --since="${WINDOW} days ago" \
     --format='%H%x09%aI%x09%at%x09%ct%x09%s' 2>/dev/null | while IFS=$'\t' read -r hash date epoch cepoch subject; do
     [ -n "$hash" ] || continue
     # ⛔ **非代码类提交不算修复**（2026-10-11 生产实证）：`d0dcb015` 的「修复提交」是
@@ -74,8 +75,14 @@ scan_repo() { # $1=仓库路径 $2=平台标签
     #    约定式提交类型为 docs / test(s) / ci / style 的跳过；同一 issue 若还有更早的代码提交，
     #    第 3 步的「取窗口内最新一条」会自然落到它上面。
     #    ⚠️ **chore 刻意不排除**：依赖升级类修复有时写成 chore（如「chore(deps): 升级 fragment-ktx 修复崩溃」）。
+    # ⛔ **唯独 chore(merge) 排除**（2026-12-21 实证）：这是团队长期分支同步 / 合并的固定写法，squash 时正文会搬运
+    #    原修复提交的「关联 Crashlytics <id>」。iOS 9a4f2bd3a / edb356077 把 main 同步进 dev-2.4.0，比原修复新，
+    #    被当成「最新一次修复」，已随 2.3.0 上线的 04deebf6 / b81cdd71 就被翻回「已修未发版」。原修复提交仍在 --all 里，
+    #    排除后代表提交自然落回它。⚠️ 代价：若哪天发版合并（dev → main）也用 chore(merge) squash 且正文带 id，
+    #    Android 的 tag 判定会少一个落在 main 上的代表；近 180 天两端实测 0 例。
     case "$subject" in
       docs:*|docs\(*|docs!:*|test:*|test\(*|tests:*|tests\(*|ci:*|ci\(*|style:*|style\(*) continue ;;
+      chore\(merge\):*|chore\(merge\)!:*) continue ;;
     esac
     _msg="$(git -C "$repo" show -s --format=%B "$hash" 2>/dev/null || true)"
     # ⛔ 每个 grep 都要 `|| true`：无匹配返回 1，而 set -o pipefail 下会让整条管道失败（F31）。

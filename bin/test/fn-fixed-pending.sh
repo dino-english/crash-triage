@@ -34,7 +34,7 @@ and0="$(h_run _fix_rows android 0)"
 
 h_assert_contains "$ios0" "2a800b33"        "① 快照为空也要渲染（⛔ 这条就是 09-07 漏报的根因）"
 h_assert_contains "$ios0" "📦 已发版待验"    "② 已发版待验用 📦（四态，change crash-fix-release-status）"
-h_assert_contains "$ios0" "⚠️ 修了仍在"      "③ 修了仍在**不得**被写成别的态（状态取 fixmap 的 status）"
+h_assert_contains "$ios0" "⚠️ 复发"          "③ 修了仍在**不得**被写成别的态（状态取 fixmap 的 status；显示名「复发」）"
 h_assert_contains "$and0" "🛠️ 已修未发版"    "③b 已修未发版用 🛠️"
 h_assert_absent   "$and0" "修了仍在"         "③c ⛔ 已修未发版不得落进兜底被说成修了仍在（双向测试锚点，tasks 7.2）"
 h_assert_contains "$ios0" "29a20dc5"        "④ 带出提交短 hash"
@@ -67,7 +67,7 @@ h_assert_contains "$left"   "470ed3ef"                "⑰ 没进任何变化桶
 # 「修了仍在」走另一个图标——⛔ 不得两态都写成已修待验
 DIFF='{"ios":{"total":1,"events":3,"new":[{"id":"470ed3ef000011112222333344445555","title":"仍在崩","events":3,"versions":null}],
   "regressed":[],"spiked":[],"resolved":[]},"android":{"total":0,"events":0,"new":[],"regressed":[],"spiked":[],"resolved":[]}}'
-h_assert_contains "$(h_run _chg_rows ios new "🆕 新增" 1 0)" "（⚠️ 修了仍在 · e3834661）" \
+h_assert_contains "$(h_run _chg_rows ios new "🆕 新增" 1 0)" "（⚠️ 复发 · e3834661）" \
   "⑱ 新增行命中 fixmap 时用「修了仍在」图标（该 issue 提交后仍在崩）"
 
 # 「状态未知」第三态（2026-10-02）：两条渲染路径都要认，⛔ 不得落进 else 被说成「修了仍在」
@@ -97,7 +97,7 @@ DIFF='{"ios":{"total":0,"events":0,"new":[],"regressed":[],"spiked":[],"resolved
  "android":{"total":0,"events":0,"new":[],"regressed":[],"spiked":[],"resolved":[]}}'
 _x="$(FIXMAP_FILE="$_X" h_run _fix_rows android 0)"
 h_assert_contains "$_x" "📦 已发版待验·旧包仍崩 2 次"   "㉔ 旧包仍崩的次数要看得见（处置同已发版待验，但量级不同）"
-h_assert_contains "$_x" "❔ 已修待验·发版判定不可得"     "㉕ ⛔ 取数失败时沿用的是时间规则结果，必须明说（design D6）"
+h_assert_contains "$_x" "❔ 已修·发版判定不可得"         "㉕ ⛔ 取数失败时沿用的是时间规则结果，必须明说（design D6）；旧两态词「已修待验」显示成「已修」"
 h_assert_contains "$_x" "❓ 奇怪的新状态"               "㉖ 未列出的状态原样透出"
 h_assert_absent   "$_x" "c3c3c3c3 · ⚠️"                "㉗ ⛔ 未知状态不得被兜底归为修了仍在"
 # ⛔ 已关闭 / 已静音优先（R4）：映射收进 fix_mark 后，必须确认开关状态真的传进去了

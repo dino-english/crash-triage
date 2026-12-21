@@ -34,8 +34,8 @@ assert_eq "8bc4b97e 8b297547" "$(_t_ids release)" \
 assert_eq "a086ba79 af63b03d 3c8c9ac8" "$(_t_ids watch)" \
   "观察：长期 3 台 / 2 台 < 5；新增 1 台 < 2；同档按台数降序"
 assert_eq "1	2	3" "$(tier_counts "$_t_out")" "tier_counts 三档计数"
-assert_eq "修了仍在：修复 9bbe8b15 已随 1.5.4 发版，新包仍崩" \
-  "$(printf '%s' "$_t_out" | jq -r '.[] | select(.id[0:8]=="85c581ed") | .why')" "修了仍在的理由带提交与发版"
+assert_eq "复发：修复 9bbe8b15 已随 1.5.4 发版，新包仍崩" \
+  "$(printf '%s' "$_t_out" | jq -r '.[] | select(.id[0:8]=="85c581ed") | .why')" "复发的理由带提交与发版（状态值「修了仍在」显示成「复发」）"
 assert_eq "fix(ai): 对齐 MicroTTSHelper 安全 teardown" \
   "$(printf '%s' "$_t_out" | jq -r '.[] | select(.id[0:8]=="85c581ed") | .fix_subject')" \
   "修复提交只取 subject 首行（周报曾把整段正文贴进卡片）"
@@ -46,17 +46,17 @@ _t_b="$(tier_classify '[{"plat":"ios","id":"11111111111111111111111111111111","u
   {"plat":"ios","id":"33333333333333333333333333333333","users":3,"life":"🔁回归"}]' '{}' '{}' 2 5)"
 assert_eq "22222222 33333333 11111111" "$(printf '%s' "$_t_b" | jq -r '[.[]|select(.tier=="urgent")|.id[0:8]]|join(" ")')" \
   "阈值是「大于等于」：新增 2 台、长期 5 台、回归 3 台都进紧急（同档按台数降序）"
-assert_eq "回归（曾消失又重现） · 未修复 · 7 天 3 台" \
+assert_eq "回归（曾消失又重现） · 未修 · 7 天 3 台" \
   "$(printf '%s' "$_t_b" | jq -r '.[]|select(.id[0:8]=="33333333")|.why')" "回归理由"
 
-# 发版判定不可得：不依据修复状态判档，也不能说「未修复」
+# 发版判定不可得：不依据修复状态判档，也不能说「未修」
 _t_u="$(tier_classify '[{"plat":"android","id":"44444444444444444444444444444444","users":6,"life":"长期"},
   {"plat":"android","id":"55555555555555555555555555555555","users":3,"life":"长期"}]' \
   '{"mapped":{"44444444444444444444444444444444":{"status":"修了仍在","release_check":"unavailable"},
               "55555555555555555555555555555555":{"status":"已修未发版","release_check":"unavailable"}}}' '{}' 2 5)"
 assert_eq "长期 · 修复发版判定不可得 · 7 天 6 台" \
   "$(printf '%s' "$_t_u" | jq -r '.[]|select(.id[0:8]=="44444444")|.why')" \
-  "判定不可得：按台数进紧急，但理由不说「修了仍在」也不说「未修复」"
+  "判定不可得：按台数进紧急，但理由不说「复发」也不说「未修」"
 assert_eq "watch" "$(printf '%s' "$_t_u" | jq -r '.[]|select(.id[0:8]=="55555555")|.tier')" \
   "判定不可得的「已修未发版」不进等发版（spec：不得退回只比时间）"
 
@@ -96,7 +96,7 @@ assert_eq "34 31 30 29	27	54	40	74" "$(startup_drill_summary "$_t_csv" 2000 20)"
 assert_eq "" "$(startup_drill_summary "$(printf '36\t448\t1179.0\t7')" 2000 20)" "没有超红线的桶 → 空（只出图不出结论）"
 
 # 周报的暴涨与新增、回归同一门槛
-assert_eq "暴涨 · 未修复 · 7 天 2 台" "$(tier_classify '[{"plat":"android","id":"88888888888888888888888888888888","users":2,"life":"📈暴涨"}]' '{}' '{}' 2 5 | jq -r '.[0].why')" \
+assert_eq "暴涨 · 未修 · 7 天 2 台" "$(tier_classify '[{"plat":"android","id":"88888888888888888888888888888888","users":2,"life":"📈暴涨"}]' '{}' '{}' 2 5 | jq -r '.[0].why')" \
   "暴涨 ≥2 台进紧急"
 
 # priorities_validate（design D2）

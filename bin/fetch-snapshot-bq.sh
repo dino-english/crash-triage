@@ -149,7 +149,7 @@ fi
 jq -n --argjson ios "$IOS_RAW" --argjson android "$AND_RAW" \
       --argjson iosnf "$IOS_NF" --argjson andnf "$AND_NF" \
       --argjson iosanr "$IOS_ANR" --argjson andanr "$AND_ANR" \
-      --argjson anrmin "$ANR_MIN_USERS" --argjson anrlimit "$ANR_LIMIT" \
+      --argjson anrmin "$ANR_MIN_USERS" --argjson anrlimit "$ANR_LIMIT" --argjson limit "$LIMIT" \
       --argjson fixmap "$FIXMAP_JSON" '
   def norm($plat):
     map({
@@ -176,7 +176,9 @@ jq -n --argjson ios "$IOS_RAW" --argjson android "$AND_RAW" \
    anr_below: {ios:     (($iosanr | length) - ($iosanr | anrpass | length)),
                android: (($andanr | length) - ($andanr | anrpass | length))},
    anr_truncated: {ios:     (($iosanr | length) >= $anrlimit),
-                   android: (($andanr | length) >= $anrlimit)}}
+                   android: (($andanr | length) >= $anrlimit)},
+   # FATAL 同理（change crash-report-issue-tally）：行数达到 LIMIT = 可能截断，问题盘点的总数只是下限。
+   fatal_truncated: {ios: (($ios | length) >= $limit), android: (($android | length) >= $limit)}}
 ' > "$SNAP"
 
 jq -e '.ios and .android' "$SNAP" >/dev/null || { echo "  ❌ snapshot.json 结构异常" >&2; exit 1; }

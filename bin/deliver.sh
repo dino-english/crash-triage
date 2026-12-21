@@ -477,6 +477,8 @@ if [ "$CARD_ONLY" = "1" ]; then
       ;;
     weekly)
       fill "$CARD" "__REPORT_URL__" "$(doc_get "weekly-$DAY")"
+      # 页脚与日报同一组链接（change crash-report-issue-tally）：索引页由 L1 维护，取不到就不填，send_card 会降级成纯文本
+      _wk_iu="$(doc_get index)"; if [ -n "$_wk_iu" ]; then fill "$CARD" "__INDEX_URL__" "$_wk_iu"; fi
       ;;
   esac
   [ -n "$FURL" ] && fill "$CARD" "__FOLDER_URL__" "$FURL"
@@ -811,6 +813,8 @@ case "$TYPE" in
       [ -n "$FURL" ] && doc_put "folder-root-url" "$FURL"
       fill "$CARD" "__FOLDER_URL__" "${FURL:-$URL_REPORT}"
       [ -n "$URL_REPORT" ] && fill "$CARD" "__REPORT_URL__" "$URL_REPORT"
+      # 页脚与日报同一组链接（change crash-report-issue-tally）：索引页由 L1 维护，取不到就不填，send_card 会降级成纯文本
+      _wk_iu="$(doc_get index)"; if [ -n "$_wk_iu" ]; then fill "$CARD" "__INDEX_URL__" "$_wk_iu"; fi
       send_card "$CARD"
 
       archive_append "$URL_REPORT"

@@ -17,6 +17,7 @@ RULES = [
     (r'🔴\s?[^\s<]*', 'red'), (r'⚠️\s?[^\s<]*', 'orange'), (r'✅\s?[^\s<]*', 'green'),
     (r'📦\s?[^\s<]*', 'blue'), (r'🛠️\s?[^\s<]*', 'orange'), (r'⬇️\s?[^\s<]*', 'green'),
     (r'🆕\s?[^\s<]*', 'purple'), (r'📈\s?[^\s<]*', 'red'),
+    (r'🟢\s?[^\s<]*', 'green'),   # 🟢 已验证（change crash-report-issue-tally）
 ]
 
 def esc(t):

@@ -17,8 +17,11 @@ _T="$(mktemp -d)"; trap 'rm -rf "$_T"' EXIT
 A=4d05f9e74e77520b418eac3a355108f1   # 上一轮有修复状态、本轮反扫未命中 → 应沿用
 B=8101c07c8e1f4a2b9c3d4e5f60718293   # 上一轮 ✅已关闭、本轮已重新打开 → 不得沿用
 C=0055b556aaaabbbbccccddddeeeeffff   # 上一轮表格用无链接的旧写法 → 同样要能查到
-jq -n --arg a "$A" --arg b "$B" --arg c "$C" \
-  '{ios:[], android:[{id:$a,title:"ta",events:5},{id:$b,title:"tb",events:2},{id:$c,title:"tc",events:1}]}' > "$_T/snap.json"
+D=d4d4d4d4aaaabbbbccccddddeeeeffff   # 上一轮「未处理」（旧叫法）→ 沿用时显示「未修」
+E=e5e5e5e5aaaabbbbccccddddeeeeffff   # 上一轮「修了仍在·发版判定不可得」→ 沿用时显示「复发·发版判定不可得」
+jq -n --arg a "$A" --arg b "$B" --arg c "$C" --arg d "$D" --arg e "$E" \
+  '{ios:[], android:[{id:$a,title:"ta",events:5},{id:$b,title:"tb",events:2},{id:$c,title:"tc",events:1},
+                     {id:$d,title:"td",events:1},{id:$e,title:"te",events:1}]}' > "$_T/snap.json"
 echo '{"mapped":{}}' > "$_T/fix.json"
 echo '{}' > "$_T/diff.json"
 echo '{}' > "$_T/disp.json"
@@ -28,6 +31,8 @@ echo '{}' > "$_T/disp.json"
   printf '| Android | [4d05f9e7](https://x/issues/%s) | ta | FATAL | 2026-09-15 | 已修待验 | 🔁遗留 | 3 | abc1234 fix: x |\n' "$A"
   printf '| Android | [8101c07c](https://x/issues/%s) | tb | FATAL | 2026-09-01 | ✅已关闭（def5678） | 🔁遗留 | 1 | def5678 fix: y |\n' "$B"
   printf '| Android | 0055b556 | tc | FATAL | 2026-08-20 | 修了仍在 | 🔁遗留 | 1 |  |\n'
+  printf '| Android | d4d4d4d4 | td | FATAL | 2026-08-20 | 未处理 | 🔁遗留 | 1 |  |\n'
+  printf '| Android | e5e5e5e5 | te | FATAL | 2026-08-20 | 修了仍在·发版判定不可得 | 🔁遗留 | 1 |  |\n'
 } > "$_T/prev.md"
 
 run() { CRASH_REPORT_ROOT="$ROOT" CRASH_REPORT_ISSUE_STATES="" bash "$ROOT/bin/render-ledger.sh" \
@@ -44,10 +49,16 @@ h_assert_contains "$(row 4d05f9e7)" 'abc1234 fix: x'     '⛔ 沿用上一轮备
 h_assert_contains "$(row 4d05f9e7)" '| 2026-09-15 |'     '⛔ 首次纳入沿用上一轮（基准缺省时）'
 
 echo "── ⛔ 开关状态派生的值不沿用（8101c07c 重新打开）──"
-h_assert_contains "$(row 8101c07c)" '| 未处理 |'          '本轮不是 CLOSED → 不得带着「✅已关闭」'
+h_assert_contains "$(row 8101c07c)" '| 未修 |'            '本轮不是 CLOSED → 不得带着「✅已关闭」'
 h_assert_absent  "$(row 8101c07c)" '已关闭'              '⛔ 重新打开的 issue 不得显示成已了结'
 
 echo "── 旧写法（无链接）照样查得到 ──"
-h_assert_contains "$(row 0055b556)" '| 修了仍在 |'        '无链接的短 id 也要命中'
+h_assert_contains "$(row 0055b556)" '| 复发 |'            '无链接的短 id 也要命中（旧叫法「修了仍在」沿用时显示「复发」）'
+
+echo "── 旧叫法沿用时换成新显示名（change crash-report-issue-tally，用户 2026-12-21 定）──"
+h_assert_contains "$(row d4d4d4d4)" '| 未修 |'            '上一轮「未处理」→「未修」'
+h_assert_contains "$(row e5e5e5e5)" '| 复发·发版判定不可得 |' '上一轮「修了仍在·…」→「复发·…」，后缀保留'
+h_assert_absent  "$out" '修了仍在'                         '⛔ 台账现状表不再出现「修了仍在」'
+h_assert_absent  "$out" '未处理'                           '⛔ 台账现状表不再出现「未处理」'
 
 h_summary

@@ -248,6 +248,15 @@ if ! fix_release_ok "$_frs_rc" "$FIXMAP_FILE"; then
 fi
 AMBIG_N="$(jq '.ambiguous | length' "$FIXMAP_FILE" 2>/dev/null || echo 0)"
 [ "$AMBIG_N" -gt 0 ] 2>/dev/null && echo "  ⚠️ 反扫发现 $AMBIG_N 个歧义短标识，未自动更新，详见 fixmap.json"
+# 已验证（change crash-report-issue-tally）：「已发版待验」上线满 FIX_VERIFY_DAYS 天、含修复的包上 0 事件 → 🟢 已验证。
+# 判定在 lib/common.sh fix_verify_apply（L1 / L2 共用，读 $STATE/runs 历史，⛔ 不新增 BigQuery 查询）。
+fix_verify_apply "$FIXMAP_FILE" "$DAY"
+if [ "$VERIFY_STATE" != failed ]; then
+  _vf_txt="$VERIFY_FIRST"; [ -n "$_vf_txt" ] || _vf_txt="无"
+  echo "  已验证：$(jq '[.mapped[] | select(.verified)] | length' "$FIXMAP_FILE") 条（上线满 ${FIX_VERIFY_DAYS} 天、新包 0 事件；发版判定历史最早 ${_vf_txt}，${VERIFY_STATE}）"
+else
+  echo "  ⚠️ 已验证判定失败，本轮修复进度不分「已验证」（一律按已发版待验呈现），卡片明写计算失败"
+fi
 
 SNAP_NEW="$OUT_DIR/snapshot.json"
 "$ROOT/bin/fetch-snapshot-bq.sh" "$OUT_DIR" "$FIXMAP_FILE"
@@ -475,7 +484,7 @@ LEDGER_NF_FILE="$OUT_DIR/ledger-nonfatal-table.md"
 LEDGER_RENDER_OK=0
 
 # ⚠️ 基准是否已建立**必须在 render-ledger.sh 之前判**：跑批收尾会把 SEEN_FILE 覆盖成本轮值，
-# 之后再判永远是「已建立」。复发率的分母同理——见下方 RECUR_MD。
+# 之后再判永远是「已建立」。回归数的分母同理——见下方 RECUR_MD。
 SEEN_WAS_ESTABLISHED=0
 [ "$(jq 'length' "$SEEN_FILE" 2>/dev/null || echo 0)" -gt 0 ] && SEEN_WAS_ESTABLISHED=1
 # ⛔ 脚注里的基准规模必须现算：原为写死的「实测 14 项」，2026-08-31 与 09-07 两周一字不差，
@@ -977,14 +986,14 @@ echo "  取数区间 ${WEEK_DAYS}d：$WIN_COMPACT"
 #    定义点，改一处就让预览与实发不一致）。改为**一个定义点、两次调用**，靠参数区分。
 _chg_rows() { # $1=平台key $2=桶名 $3=图标与词 $4=是否带事件数(1/0) $5=是否带链接(1/0)
   local k="$1" bucket="$2" mark="$3" with_events="$4" want_link="$5"
-  local id title events vers vtxt suffix idtok u fixstatus fixcommit fixrc fixold fixtxt
+  local id title events vers vtxt suffix idtok u fixstatus fixcommit fixrc fixold fixver fixtxt
   # ⚠️ 与 fixmap 左连接：命中的行把修复状态**并进本行**，而不是让 _fix_rows 再单独出一行。
   #    2026-09-07 实测：`470ed3ef` 同时满足「消失」（本周窗口无事件）与「已修待验」
   #    （有修复提交、且提交后无更晚事件）——两者不矛盾，是同一件事的观察与解释，
   #    但分成两行、各带一个不同的描述（issue 标题 vs commit subject）会被读成两条打架的记录。
   # ⛔ 括注只放短 hash，不放 commit subject：卡片列宽装不下，subject 留给周报文档。
   local fmap="${FIXMAP_FILE:-}"; [ -s "$fmap" ] || fmap=/dev/null
-  while IFS=$'\t' read -r id title events vers fixrc fixold fixstatus fixcommit; do
+  while IFS=$'\t' read -r id title events vers fixrc fixold fixver fixstatus fixcommit; do
     [ -n "$id" ] || continue
     # 版本构成：⚠️ **只在跨版本时出括注**——单版本时它与主数字重复，只增噪音。
     # ⛔ 全角括号先条件赋值再拼接，禁 ${var:+（...）}：bash 会把全角字节并进变量名。
@@ -1010,7 +1019,7 @@ _chg_rows() { # $1=平台key $2=桶名 $3=图标与词 $4=是否带事件数(1/0
       _cr_state="$(printf '%s' "$ISSUE_STATES_JSON" | jq -r --arg k "$id" '.[$k] // ""' 2>/dev/null || true)"
       # ⛔ 状态 → 文案只走 fix_mark（core/fixrelease.sh，全仓唯一定义）：这里曾自写 if/elif 且以
       #    「其余一律修了仍在」兜底，与 _fix_rows 各一份——新状态一进来就被说成修复无效（change crash-fix-release-status）。
-      _cr_mark="$(fix_mark "$fixstatus" "$fixrc" "$fixold" "$_cr_state")"
+      _cr_mark="$(fix_mark "$fixstatus" "$fixrc" "$fixold" "$_cr_state" "$fixver")"
       fixtxt="（${_cr_mark} · ${fixcommit}）"
     fi
     printf -- '- %s %s %s%s%s%s\n' "$mark" "$idtok" "$title" "$suffix" "$vtxt" "$fixtxt"
@@ -1022,6 +1031,8 @@ _chg_rows() { # $1=平台key $2=桶名 $3=图标与词 $4=是否带事件数(1/0
           # ⛔ IFS=制表符属空白类，**连续空字段会被合并、后续字段左移**（实测：缺 release_check 的条目
           #    被读成「发版判定不可得」）。新字段从源头给非空缺省，且排在可能为空的 status/commit 之前。
           ((($m[.id] // {}).release_check // "ok")), ((($m[.id] // {}).old_build_events // 0) | tostring),
+          # 已验证（change crash-report-issue-tally）：true / false，⛔ 不输出空串（理由同上）
+          ((($m[.id] // {}).verified // false) | tostring),
           (($m[.id] // {}).status // ""), (($m[.id] // {}).commit // "") ] | @tsv' 2>/dev/null || true)
   # ⛔ 必须显式 return 0：末尾的条件判断为假会让函数返回 1，而调用方在 set -e 下会整脚本退出。
   return 0
@@ -1039,16 +1050,16 @@ _chg_rows() { # $1=平台key $2=桶名 $3=图标与词 $4=是否带事件数(1/0
 # ⚠️ 标题用提交 subject 而非 issue title：这些 issue 通常**不在**当周快照里，拿不到 title。
 _fix_rows() { # $1=平台key $2=是否带链接(1/0)
   local k="$1" want_link="${2:-0}"
-  local id plat status commit rc old subject mark idtok u
+  local id plat status commit rc old ver subject mark idtok u
   [ -s "$FIXMAP_FILE" ] || return 0
-  while IFS=$'\t' read -r id plat status commit rc old subject; do
+  while IFS=$'\t' read -r id plat status commit rc old ver subject; do
     [ -n "$id" ] || continue
     # ⛔ **已关闭优先**（失效模式 R4）：fixmap 来自「永久保留不清理」的事实层缓存，
     #    2026-09-11 实测卡片上 6 条「已修待验」中 4 条在 Crashlytics 已是 CLOSED。
     #    ⚠️ 台账那侧（render-ledger.sh）已先接上，卡片这条路径**当时漏了**——
     #    同一个数据源两条渲染路径，只堵一条等于没堵。
     _fr_state="$(printf '%s' "$ISSUE_STATES_JSON" | jq -r --arg k "$id" '.[$k] // ""' 2>/dev/null || true)"
-    mark="$(fix_mark "$status" "$rc" "$old" "$_fr_state")"   # 唯一定义，见 _chg_rows 同处注释
+    mark="$(fix_mark "$status" "$rc" "$old" "$_fr_state" "$ver")"   # 唯一定义，见 _chg_rows 同处注释
     # ⛔ 与 _chg_rows 同一条约定：链接版不加反引号（md2docx.py 的链接正则不处理嵌套行内代码）。
     idtok="\`${id:0:8}\`"
     if [ "$want_link" = "1" ]; then
@@ -1067,6 +1078,7 @@ _fix_rows() { # $1=平台key $2=是否带链接(1/0)
              | [.key, .value.platform, .value.status, .value.commit,
                 # ⛔ 不得输出空字段：IFS=制表符会合并连续空字段、让后续字段左移（同 _chg_rows）
                 (.value.release_check // "ok"), ((.value.old_build_events // 0) | tostring),
+                ((.value.verified // false) | tostring),
                 # 只取 subject 首行、60 字：曾把整段提交正文拼进卡片（2026-10-05 生产卡片实证）。
                 # ⚠️ 在 jq 里截（按码点），⛔ 不用 bash ${s:0:60}——cron 下 locale 可能是 C，会按字节切坏 UTF-8
                 ((.value.subject // "") | split("\n")[0] | .[0:60])] | @tsv' \
@@ -1114,7 +1126,9 @@ VERSION_NOTES_MD="$(version_notes_md "$IOS_TOP2_VERS" "$AND_TOP2_VERS")"
 #   三者现在**用同一份带链接的内容**（change crash-card-issue-links 实测：卡片的 markdown 块
 #   链接可点且不改宽度）。⛔ 但消费点仍是三个——改这里之前照样要数清楚。
 
-# ── 复发率（change crash-recurrence-rate）────────────────────────────────
+# ── 回归数（change crash-recurrence-rate；2026-12-21 由「本周复发」改名「本周回归」，change crash-report-issue-tally）──
+# ⛔ 「复发」一词自 2026-12-21 起专指「修复上线后新包仍崩」（卡片「📋 问题盘点」，用户定）；这里数的是
+#    生命周期「🔁回归」（上一轮窗口无事件、本轮重现），两者不是一回事，⛔ 不得再叫「复发」。
 # ⛔ **给分数不给百分比**：基准实测只有 14 个 key，1 个回归 = 7.1%、2 个 = 14.3%——
 #    百分比在这个分母上是伪精度，且周与周之间跳动会被读成趋势。分数形态自带分母。
 # ⛔ 三态判定**不在这里重算**，直接数已渲染的现状表——判定只在 render-ledger.sh 实现一次
@@ -1132,11 +1146,11 @@ if [ "${LEDGER_RENDER_OK:-0}" = "1" ] && [ -s "$LEDGER_TABLE_FILE" ]; then
   _rc_regr="$(grep -c '回归' "$LEDGER_TABLE_FILE" 2>/dev/null || true)"; _rc_regr="${_rc_regr:-0}"
   if [ "$SEEN_WAS_ESTABLISHED" != "1" ]; then
     # ⛔ 基准未建立时**不显示 0/0，也不显示 0%**——「没有回归」与「还没法算」必须可分
-    RECUR_MD="**本周复发**：本轮建立基准，复发率下轮起可用"
+    RECUR_MD="**本周回归**：本轮建立基准，回归数下轮起可用"
   elif [ "$_rc_regr" -gt 0 ]; then
-    RECUR_MD="**本周复发**：${_rc_regr} / ${_rc_total}（${_rc_regr} 个 issue 在上一轮窗口内无事件，本轮重新出现）"
+    RECUR_MD="**本周回归**：${_rc_regr} / ${_rc_total}（${_rc_regr} 个 issue 在上一轮窗口内无事件，本轮重新出现；⛔ 不等于修复失效，复发见「📋 问题盘点」）"
   else
-    RECUR_MD="**本周复发**：0 / ${_rc_total}（无 issue 回归）"
+    RECUR_MD="**本周回归**：0 / ${_rc_total}（无 issue 回归）"
   fi
 fi
 
@@ -1184,7 +1198,7 @@ if [ -s "$SNAP_NEW" ]; then
     ANR_LEDGER_NOTE="$(printf '\n🟡 **台账 ANR 跟踪** — 本轮 %s 条入现状表，另有 %s%s 条单设备 ANR 未列入。' \
       "$_anr_in" "$_anr_trunc" "$_anr_below")"
     # 长版：⚠️ **只加在文档侧**，⛔ 不得并进 NOTE_MD。
-    ANR_LEDGER_LONG="$(printf '\n> **台账的 ANR 入选判据**：受影响安装 ≥ 阈值，⛔ **不是 top N**。实测单设备长尾占绝大多数（本轮 %s 条里 %s 条只影响 1 台），在完全并列的取值上取 top N，成员资格由 issue_id 字典序决定——新条目一出现就把旧的挤出榜单，台账随即报「消失」、下轮报「回归」，而这些变化没有任何事实对应。\n> ⚠️ ANR 的「首次纳入」是**越过阈值那天**，不是首次发生那天，与 FATAL 的语义不同。\n> ⛔ ANR **不参与**变化摘要的新增/回归/消失/暴涨统计与复发率；但处置状态变更照常进变更时间线。\n' \
+    ANR_LEDGER_LONG="$(printf '\n> **台账的 ANR 入选判据**：受影响安装 ≥ 阈值，⛔ **不是 top N**。实测单设备长尾占绝大多数（本轮 %s 条里 %s 条只影响 1 台），在完全并列的取值上取 top N，成员资格由 issue_id 字典序决定——新条目一出现就把旧的挤出榜单，台账随即报「消失」、下轮报「回归」，而这些变化没有任何事实对应。\n> ⚠️ ANR 的「首次纳入」是**越过阈值那天**，不是首次发生那天，与 FATAL 的语义不同。\n> ⛔ ANR **不参与**变化摘要的新增/回归/消失/暴涨统计与回归数；但处置状态变更照常进变更时间线。\n' \
       "$((_anr_in + _anr_below))" "$_anr_below")"
   fi
 fi
@@ -1516,21 +1530,64 @@ WEEK_N_URGENT="$(printf '%s' "$WEEK_URGENT" | jq 'length')"; WEEK_N_WATCH="$(pri
 echo "  三档：🚨 ${WEEK_N_URGENT}（来源 ${WEEK_TIER_SRC}${WEEK_TIER_WHY:+ · $WEEK_TIER_WHY}）· 👀 ${WEEK_N_WATCH}"
 
 # 🔧 修复进度：fixmap 四态 + 开关态。状态 → 文案只走 fix_mark（core/fixrelease.sh，全仓唯一定义）。
-FIX_PROGRESS='[]'
-if [ -s "$FIXMAP_FILE" ]; then
-  while IFS=$'\t' read -r _fi _fp _fs _fc _frc _fo _fsub; do
-    [ -n "$_fi" ] || continue
-    _fst="$(printf '%s' "$ISSUE_STATES_JSON" | jq -r --arg k "$_fi" '.[$k] // ""' 2>/dev/null || true)"
-    FIX_PROGRESS="$(printf '%s' "$FIX_PROGRESS" | jq -c --arg i "$_fi" --arg p "$_fp" --arg s "$_fs" --arg st "$_fst" \
-      --arg m "$(fix_mark "$_fs" "$_frc" "$_fo" "$_fst")" --arg c "$_fc" --arg sub "$_fsub" --arg url "$(issue_url "$_fp" "$_fi")" \
-      '. + [{id:$i, plat:$p, status:$s, state:$st, mark:$m, commit:$c, subject:$sub, url:$url}]')"
-  done < <(jq -r '(.mapped // {}) | to_entries[]
-      | [.key, (.value.platform // ""), (.value.status // ""), (.value.commit // "-"),
-         (.value.release_check // "ok"), ((.value.old_build_events // 0) | tostring),
-         ((.value.subject // "") | split("\n")[0] | .[0:60])] | @tsv' "$FIXMAP_FILE" 2>/dev/null || true)
+# ⛔ 反扫失败（fixmap 不是 {mapped:{…}}）时整块写明原因，不显示成「暂无结果已知的修复」（与日报同一判据）。
+FIX_PROGRESS='[]'; FIX_PROGRESS_OK=0
+if jq -e '.mapped | type == "object"' "$FIXMAP_FILE" >/dev/null 2>&1; then
+  FIX_PROGRESS="$(trap - ERR; fix_progress_build "$FIXMAP_FILE" "$ISSUE_STATES_JSON" 2>/dev/null)" && FIX_PROGRESS_OK=1 || FIX_PROGRESS='[]'   # lib/common.sh，L1 / L2 共用
+  [ -n "$FIX_PROGRESS" ] || { FIX_PROGRESS='[]'; FIX_PROGRESS_OK=0; }
 fi
+# 修复反扫不可用的端（fixmap 的 platform_unavailable；fixmap 本身坏了 = 两端）。🔧 与 ⚖️ 据此写「算不出」，⛔ 不写 0
+if [ "$FIX_PROGRESS_OK" = 1 ]; then
+  WEEK_FIX_UN="$(jq -c '.platform_unavailable // []' "$FIXMAP_FILE" 2>/dev/null || echo '["ios","android"]')"
+else WEEK_FIX_UN='["ios","android"]'; fi
 WEEK_CHG_COUNTS="$(printf '%s' "$DIFF" | jq -r '[("ios","android") as $k | [(.[$k].new // [] | length), (.[$k].regressed // [] | length), (.[$k].spiked // [] | length), (.[$k].resolved // [] | length)]]
   | transpose | map(add) | "🆕 新增 **\(.[0])**　🔁 回归 **\(.[1])**　📈 暴涨 **\(.[2])**　✅ 消失 **\(.[3])**"' 2>/dev/null || echo "")"
+
+# ── 问题盘点 / 修复有效率 / 该关未关 / 待修净变化（change crash-report-issue-tally，用户 2026-12-21 定）──
+# ⛔ 全部用本轮已有的数据（快照、fixmap、开关状态、生命周期基准），不新增 BigQuery 查询。
+TALLY_AGE_DAYS=30   # 待修年龄门槛：首次纳入距今 ≥ 此天数的待修 issue 单独点名
+WEEK_TALLY="$(trap - ERR; issue_tally "$(jq -c '[("ios","android") as $k | (.[$k] // [])[]? | {plat:$k, id}]' "$SNAP_NEW")" \
+  "$(jq -c . "$FIXMAP_FILE")" "$ISSUE_STATES_JSON" "$(jq -c . "$SEEN_FILE" 2>/dev/null || echo '{}')" \
+  "$DAY" "$TALLY_AGE_DAYS" "$(jq -c '[(.fatal_truncated // {}) | to_entries[] | select(.value) | .key]' "$SNAP_NEW" 2>/dev/null || echo '[]')" \
+  2>/dev/null)" || WEEK_TALLY=""
+WEEK_TALLY_MD=""
+if [ -n "$WEEK_TALLY" ]; then
+  WEEK_TALLY_MD="$(trap - ERR; tally_md "$WEEK_TALLY" "近 ${WEEK_DAYS} 天有 FATAL 事件的 issue · 全版本" "$TALLY_AGE_DAYS" 1 "$VERIFY_STATE" 2>/dev/null)" || WEEK_TALLY_MD=""
+fi
+# ⛔ 算不出来要明说，不能整块消失——消失会被读成「没有问题」
+[ -n "$WEEK_TALLY_MD" ] || WEEK_TALLY_MD="**📋 问题盘点**　⚠️ 本轮计算失败（不是「没有问题」）"
+# 🔧 修复进度块（有效率 / 该关未关 / 复发与已修未发版明细）：core fix_progress_md，日报同一份函数（用户 2026-12-21「同一骨架」）。
+FIX_BLOCK=""
+if [ "$FIX_PROGRESS_OK" = 1 ]; then
+  FIX_BLOCK="$(trap - ERR; fix_progress_md "$FIX_PROGRESS" "$VERIFY_STATE" "$VERIFY_FIRST" "$FIX_VERIFY_DAYS" \
+    "近 ${CRASH_REPORT_FIX_SCAN_DAYS:-90} 天有修复提交的 issue（含 ANR，不限本期）" "$WEEK_FIX_UN" 2>/dev/null)" || FIX_BLOCK=""
+fi
+if [ -z "$FIX_BLOCK" ]; then
+  if [ "$FIX_PROGRESS_OK" = 1 ]; then _fb_why="⚠️ 修复进度本轮计算失败"; else _fb_why="⚠️ 修复状态反扫失败（详见 fixmap-scan.log）"; fi
+  FIX_BLOCK="$(jq -cn --arg w "${_fb_why}（不是「没有修复」）" '{scope:"", lines:[{t:$w, k:"warn"}], prows:[], ptable:"", vlist:[], vopen:"", n_pend:0, n_recur:0}')"
+fi
+# 群消息 / 文档用的纯文本（卡片在 CARD_JSON 里按 k 着灰）
+FIX_BLOCK_PLAIN="$(printf '%s' "$FIX_BLOCK" | jq -r '"**🔧 修复进度**" + (if .scope != "" then "　" + .scope else "" end) + "\n"
+  + ([.lines[].t] | join("\n")) + (if .vopen != "" then "\n" + .vopen else "" end)
+  + (if .ptable != "" then "\n\n" + .ptable else "" end)')"
+# 待修净变化：本周新增 issue 数 vs 本周有修复提交的 issue 数（提交时间落在数据层同一个 7×24h 窗口）。
+#   ⛔ 首跑（建基线）不出：那一轮的「新增」不成立。
+WEEK_NET_MD=""
+if [ "$IS_BASELINE" != "1" ]; then
+  #   ⛔ 两边要是同一批 issue：「新增」只算 FATAL（ANR 不进变化摘要），「本周修复」也只数本期或上期快照里
+  #      有 FATAL 事件的（= 本期快照 ∪ 本周「消失」），否则 ANR 的修复会被拿去抵 FATAL 的新增（2026-12-21 审查）。
+  #   ⚠️ 定义写进正文第二行：卡片、群消息、文档三处共用这一个变量，只在卡片上补说明会漂（F35 同形）。
+  WEEK_NET_MD="$(jq -rn --argjson d "$DIFF" --argjson fx "$FIX_PROGRESS" --slurpfile sn "$SNAP_NEW" \
+      --argjson t0 "$((RUN_EPOCH - WEEK_DAYS * 86400))" --argjson un "$WEEK_FIX_UN" '
+    [ ("ios", "android") as $k
+      | ([($sn[0][$k] // [])[].id] + [($d[$k].resolved // [])[].id]) as $u
+      | (($d[$k].new // []) | length) as $n
+      | ([$fx[] | select(.plat == $k and .ct >= $t0) | .id as $i | select(any($u[]; . == $i))] | length) as $f
+      | if ($un | index($k)) != null then "\(if $k == "ios" then "iOS" else "Android" end) 新增 \($n) · 本周修复未计算（修复反扫不可用）"
+        else "\(if $k == "ios" then "iOS" else "Android" end) 新增 \($n) · 本周修复 \($f)（净 \(if $n > $f then "+" else "" end)\($n - $f)）" end ]
+    | "⚖️ 待修净变化：" + join("　")
+      + "\n本周修复 = 本周有修复提交、且本期或上期有 FATAL 事件的 issue；净 > 0 表示新增比修得快"' 2>/dev/null || true)"
+fi
 # 本周变化明细表（卡片面板用）：与「修复进度」面板同一种载体——markdown 表格（用户 2026-10-11：面板里的表要统一）。
 # ⛔ 文档与群消息仍用 CHANGES_MD 列表（文档一节、三个消费点的约定不动），只有卡片面板换成表。
 # 修复列取 FIX_PROGRESS 里同一 issue 的 mark（fix_mark 唯一定义），没有修复映射的写「—」。
@@ -1577,10 +1634,11 @@ if [ "$(printf '%s' "$_own_all" | jq 'length')" -gt 0 ]; then
   WEEK_OWNER_COV="$(owner_coverage_line "$(owner_coverage "$(owner_enrich "$_own_all" "$_own_fm" "$_own_ios_tbl" "$_own_and_tbl")")" "$OWNER_COV_MIN" 2>/dev/null || true)"
 fi
 # 卡片：三档 + 修复进度 + 本周变化 + 主力版本（change crash-report-attention-tiers，样稿 W2）
-WEEK_N_RELEASE_BAD="$(printf '%s' "$FIX_PROGRESS" | jq '[.[] | select(.status == "修了仍在" and .state != "CLOSED")] | length')"
-if [ "${WEEK_N_URGENT:-0}" -gt 0 ]; then HEADER_COLOR="red"; WEEK_VERDICT="本周必修 ${WEEK_N_URGENT} 项"
-elif [ "$WEEK_STATE" = changed ]; then HEADER_COLOR="orange"; WEEK_VERDICT="本周无必修"
-else HEADER_COLOR="green"; WEEK_VERDICT="本周无必修"; fi
+WEEK_N_PEND="$(printf '%s' "$FIX_BLOCK" | jq -r '.pend_tag // "\(.n_pend // 0)"')"   # 标签文本：反扫两端不可用时是「—」
+# 判词与日报同一写法（用户 2026-12-21「两份报告同一骨架」）
+if [ "${WEEK_N_URGENT:-0}" -gt 0 ]; then HEADER_COLOR="red"; WEEK_VERDICT="${WEEK_N_URGENT} 项需开发处理"
+elif [ "$WEEK_STATE" = changed ]; then HEADER_COLOR="orange"; WEEK_VERDICT="本周无需开发处理"
+else HEADER_COLOR="green"; WEEK_VERDICT="本周无需开发处理"; fi
 WEEK_SRC_NOTE="模型分析 · 未经人工复核，落地前须验证"
 [ "$WEEK_TIER_SRC" = rule ] && WEEK_SRC_NOTE="⚠️ 分析层优先级不可用（${WEEK_TIER_WHY}）——以下为规则判定"
 [ "$WEEK_TIER_SRC" = model ] && [ -n "$WEEK_TIER_WHY" ] && WEEK_SRC_NOTE="${WEEK_SRC_NOTE}（${WEEK_TIER_WHY}）"
@@ -1627,14 +1685,15 @@ if [ -s "$PERF_HISTORY" ]; then
 fi
 
 CARD_JSON="$(jq -n \
-  --arg hc "$HEADER_COLOR" --arg ht "📊 崩溃周报 · ${DAY} ${TS_HM} · ${WEEK_VERDICT}" \
+  --arg hc "$HEADER_COLOR" --arg ht "📊 崩溃周报 · ${DAY:5} ${TS_HM} · ${WEEK_VERDICT}" \
   --arg hs "主力版本 · 近 ${WEEK_DAYS} 天${WEEK_TAG:+ $WEEK_TAG}" \
-  --argjson nu "${WEEK_N_URGENT:-0}" --argjson nbad "${WEEK_N_RELEASE_BAD:-0}" --argjson nw "${WEEK_N_WATCH:-0}" \
-  --argjson urg "$WEEK_URGENT" --argjson wat "$WEEK_WATCH" --argjson fix "$FIX_PROGRESS" \
+  --argjson nu "${WEEK_N_URGENT:-0}" --arg npend "${WEEK_N_PEND:-0}" --argjson nw "${WEEK_N_WATCH:-0}" \
+  --argjson urg "$WEEK_URGENT" --argjson wat "$WEEK_WATCH" \
   --arg srcn "$WEEK_SRC_NOTE" --arg cc "$WEEK_CHG_COUNTS" --arg ch "$WEEK_CHG_TABLE" --arg vn "$VERSION_NOTES_MD" \
   --arg wow "$ADOPT_WOW_PLAIN" --arg nm "$NOTE_MD" --arg ocov "$WEEK_OWNER_COV" \
   --argjson rows "${ADOPT_JSON:-[]}" --argjson chd "$CHART_DRILL" --arg dt "${DRILL_TITLE:-}" --arg dn "$DRILL_NOTE" \
-  --argjson chp95 "${CHART_P95:-[]}" '
+  --argjson chp95 "${CHART_P95:-[]}" \
+  --arg tally "$WEEK_TALLY_MD" --argjson fb "$FIX_BLOCK" --arg net "$WEEK_NET_MD" '
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
@@ -1661,48 +1720,48 @@ CARD_JSON="$(jq -n \
                 + g(" · \(.owner_mod)（\(if .owner_src == "兜底" then "归不到模块 · 兜底" else .owner_src end)"
                     + (if .owner_note == "平台兜底" then " · 模块负责人未配置，转平台兜底" else "" end) + "）")
            end;
+  # 标签与日报同一定义（用户 2026-12-21 定同一骨架）：模型给的条目标 P0 / P1，规则判定的条目标生命周期 / 复发，
+  # 理由去掉标签已经说过的开头。「规则判定」在段头的来源注记里已写明，条目上不再重复。
+  def tagof: if (.fix_status // "") == "修了仍在" and ((.why // "") | startswith("复发")) then "复发"
+             elif .life == "🆕新增" then "新增" elif .life == "🔁回归" then "回归" elif .life == "📈暴涨" then "暴涨" else "持续出现" end;
   def ptag: if (.priority // "") != "" then "<text_tag color=\u0027" + (if .priority == "P0" then "red" else "orange" end) + "\u0027>\(.priority)</text_tag> "
-            else "<text_tag color=\u0027red\u0027>规则判定</text_tag> " end;
-  [$fix[] | select(.status == "修了仍在" and .state != "CLOSED")] as $bad
-  | [$fix[] | select(.status == "已修未发版" and .state != "CLOSED")] as $pend
-  | [$fix[] | select(.status == "已发版待验" and .state != "CLOSED")] as $wait
-  | [$fix[] | select(.state == "CLOSED")] as $closed
-  | {schema:"2.0", config:{width_mode:"fill"},
+            else "<text_tag color=\u0027red\u0027>\(tagof)</text_tag> " end;
+  def rwhy: if (.priority // "") != "" then (.why // "")
+            else ((.why // "") | sub("^(复发：|新增 · |回归（曾消失又重现） · |暴涨 · |长期 · )"; "")) end;
+  {schema:"2.0", config:{width_mode:"fill"},
      header:{template:$hc, title:{tag:"plain_text", content:$ht}, subtitle:{tag:"plain_text", content:$hs},
              text_tag_list:[
-               {tag:"text_tag", text:{tag:"plain_text", content:"🚨 必修 \($nu)"}, color:"red"},
-               {tag:"text_tag", text:{tag:"plain_text", content:"⚠️ 修了仍在 \($nbad)"}, color:"orange"},
+               {tag:"text_tag", text:{tag:"plain_text", content:"🚨 紧急 \($nu)"}, color:"red"},
+               {tag:"text_tag", text:{tag:"plain_text", content:"🛠️ 已修未发版 \($npend)"}, color:"orange"},
                {tag:"text_tag", text:{tag:"plain_text", content:"👀 观察 \($nw)"}, color:"neutral"}]},
      body:{elements:(
-       (if $vn != "" then [{tag:"markdown", content:$vn}] else [] end)
-       + [{tag:"markdown", content:("**🚨 本周必修**　" + g($srcn))}]
+       [{tag:"markdown", content:("**🚨 紧急 · 开发要修**　" + g($srcn))}]
        + (if ($urg | length) == 0
-          then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 本周无必修</font>"}]
+          then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 本周无需开发处理的崩溃</font>"}]
           else [ $urg[] | block("red-50";
-                   "\(ptag)**\(pn) · \(ttl)** `\(.id[0:8])`\n"
-                   + (if (.why // "") != "" then .why else "" end)
-                   + (if (.users // 0) > 0 then " · \(.users) 人" else "" end)
+                   "**\(pn) · \(ttl)** `\(.id[0:8])`\n" + ptag + rwhy
+                   + (if (.users // 0) > 0 and (rwhy | test("台") | not) then " · 7 天 \(.users) 台" else "" end)
                    + (if (.fixmark // "") != "" then "\n" + g("修复状态：" + .fixmark) else "" end)
                    + (if (.action // "") != "" then "\n" + g("👉 " + .action) else "" end) + who; (.url // "")) ]
           end)
-       + [{tag:"markdown", content:"**🔧 修复进度**", margin:"12px 0px 0px 0px"},
-          {tag:"markdown", content:"⚠️ 修了仍在 **\($bad | length)**　🛠️ 已修未发版 **\($pend | length)**　📦 已发版待验 **\($wait | length)**　✅ 已关闭 **\($closed | length)**"}]
-       + (if ($bad | length) + ($pend | length) == 0 then [] else
-            [panel("修了仍在 / 已修未发版 " + g("· 点开看明细");
-               "| 平台 | Issue | 状态 | 修复 |\n|---|---|---|---|\n"
-               + ([ ($bad + $pend)[] | "| \(pn) | \(lk) | \(.mark) | \(.subject | gsub("\\|"; "/")) · \(.commit) |" ] | join("\n")))]
-          end)
+       # 🔧 修复进度：与日报同一段（core fix_progress_md）。该关未关卡片只给个数，明细在完整报告（卡片 30 KB 上限）
+       + [{tag:"markdown", content:("**🔧 修复进度**" + (if $fb.scope != "" then "　" + g($fb.scope) else "" end)), margin:"12px 0px 0px 0px"}]
+       + (if ($fb.lines | length) == 0 then [] else
+            [{tag:"markdown", content:([ $fb.lines[] | if .k == "grey" then g(.t) elif .k == "vopen" then .t + " " + g("· 明细见完整报告") else .t end ] | join("\n"))}] end)
+       + (if $fb.ptable == "" then [] else [panel("复发 / 已修未发版 " + g("· 点开看明细"); $fb.ptable)] end)
+       + [{tag:"markdown", content:$tally, margin:"12px 0px 0px 0px"}]
        + [{tag:"markdown", content:("**📌 本周变化**　" + $cc), margin:"12px 0px 0px 0px"}]
+       + (if $net == "" then [] else [{tag:"markdown", content:($net | split("\n") | map(if startswith("⚖️") then . else g(.) end) | join("\n"))}] end)
        + (if $ch == "" then [] else [panel("本周变化明细 " + g("· 点开看"); $ch)] end)
        + (if $ocov == "" then [] else [{tag:"markdown", content:g($ocov), margin:"8px 0px 0px 0px"}] end)
        + (if ($wat | length) == 0 then [] else
-            [{tag:"markdown", content:"**👀 观察**", margin:"12px 0px 0px 0px"},
-             panel("观察 \($wat | length) 项 " + g("· 今天不用动");
+            [{tag:"markdown", content:"**👀 观察 · 本周不用动**", margin:"12px 0px 0px 0px"},
+             panel("观察 \($wat | length) 项 " + g("· 点开看");
                "| 平台 | Issue | 标题 | 说明 |\n|---|---|---|---|\n"
                + ([ $wat[] | "| \(pn) | \(lk) | \(ttl | gsub("\\|"; "/") | .[0:28]) | \(((.priority // "") + " " + ((.why // "") | gsub("\\|"; "/"))) | ltrimstr(" ")) |" ] | join("\n")))]
           end)
        + [{tag:"hr", margin:"12px 0px 4px 0px"},
-          {tag:"markdown", content:("**📈 主力版本健康度**　" + g("近 7 天 · 会话量 top2 ∪ 当日 top1"))}]
+          {tag:"markdown", content:("**📈 健康度**　" + g("主力版本 · 近 7 天 · 会话量 top2 ∪ 当日 top1"))}]
        + (if ($rows | length) > 0 then [
            {tag:"table", page_size:10, row_height:"low",
             header_style:{text_align:"left", text_size:"normal", background_style:"grey", text_color:"default", bold:true, lines:1},
@@ -1731,31 +1790,47 @@ CARD_JSON="$(jq -n \
             chart_spec:{type:"line", data:{values:$chp95}, xField:"x", yField:"y", seriesField:"type",
                         legends:{visible:true, position:"bottom"}}}]
           else [] end)
+       + (if $vn != "" then [{tag:"markdown", content:$vn}] else [] end)
        + [{tag:"hr"},
           {tag:"div", text:{tag:"plain_text", content:$nm, text_size:"notation", text_color:"grey"}},
-          {tag:"markdown", content:"📄 [完整报告](__REPORT_URL__) · 📁 [全部报告](__FOLDER_URL__)"}])}}')"
+          {tag:"markdown", content:"📄 [完整报告](__REPORT_URL__) · 🗂 [崩溃跟踪索引](__INDEX_URL__) · 📁 [全部报告](__FOLDER_URL__)"}])}}')"
 
 # 群消息 markdown（message.md）：与卡片同一份数据的文本形态
 WEEK_MD_URGENT="$(printf '%s' "$WEEK_URGENT" | jq -r '.[] | "- \(if (.priority // "") != "" then .priority + " " else "" end)\(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(.why // "")\(if (.action // "") != "" then "；👉 " + .action else "" end)\(if (.fixmark // "") != "" then "（修复状态：" + .fixmark + "）" else "" end)\(if (.owner_mod // "") != "" then "（👤 \(.owner_mod) · \(.owner_src)\(if (.owner_id // "") == "" then " · 负责人未配置" else "" end)）" else "" end)"' 2>/dev/null || true)"
-[ -n "$WEEK_MD_URGENT" ] || WEEK_MD_URGENT="✅ 本周无必修"
-# ⚠️ 图标与 fix_mark（core/fixrelease.sh）一致，格式与「本周变化」行一致（数字加粗、全角空格）——用户 2026-10-11 要求统一
-WEEK_MD_FIX="$(printf '%s' "$FIX_PROGRESS" | jq -r '"⚠️ 修了仍在 **\([.[] | select(.status == "修了仍在" and .state != "CLOSED")] | length)**　🛠️ 已修未发版 **\([.[] | select(.status == "已修未发版" and .state != "CLOSED")] | length)**　📦 已发版待验 **\([.[] | select(.status == "已发版待验" and .state != "CLOSED")] | length)**　✅ 已关闭 **\([.[] | select(.state == "CLOSED")] | length)**"' 2>/dev/null || true)"
+[ -n "$WEEK_MD_URGENT" ] || WEEK_MD_URGENT="✅ 本周无需开发处理的崩溃"
+# 👀 观察（与日报同一骨架：卡片、群消息、文档首屏都有这一段）
+WEEK_MD_WATCH="$(printf '%s' "$WEEK_WATCH" | jq -r '.[] | "- \(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(((.priority // "") + " " + (.why // "")) | ltrimstr(" "))"' 2>/dev/null || true)"
+# 卡片上灰字的那几段，群消息 / 文档用纯文本（⛔ 与卡片同一份数据，F35：两套渲染各写一份会漂）
+_ungrey() { sed -e "s|<font color='grey'>||g" -e 's|</font>||g'; }
+# ⛔ 带全角的段落先条件赋值再拼接，禁 ${var:+…}（CLAUDE.md 硬约束）
+_wk_md_watch=""
+if [ -n "$WEEK_MD_WATCH" ]; then _wk_md_watch="
+**👀 观察 · 本周不用动**
+${WEEK_MD_WATCH}
+"; fi
+WEEK_TALLY_PLAIN="$(printf '%s\n' "$WEEK_TALLY_MD" | _ungrey)"
 MSG="$(cat <<MSG_END
-**📊 崩溃周报 · ${DAY} ${TS_HM} · ${WEEK_VERDICT}**
+**📊 崩溃周报 · ${DAY:5} ${TS_HM} · ${WEEK_VERDICT}**
+主力版本 · 近 ${WEEK_DAYS} 天 · 🚨 紧急 ${WEEK_N_URGENT:-0} · 🛠️ 已修未发版 ${WEEK_N_PEND:-0} · 👀 观察 ${WEEK_N_WATCH:-0}
 
-$VERSION_NOTES_MD
-**🚨 本周必修**（${WEEK_SRC_NOTE}）
+**🚨 紧急 · 开发要修**（${WEEK_SRC_NOTE}）
 ${WEEK_MD_URGENT}
 
-**🔧 修复进度**：${WEEK_MD_FIX}
+${FIX_BLOCK_PLAIN}
+
+${WEEK_TALLY_PLAIN}
+
 **📌 本周变化**：${WEEK_CHG_COUNTS}
+${WEEK_NET_MD}
 ${WEEK_OWNER_COV}
 
 $CHANGES_MD
-
+${_wk_md_watch}
 **🚀 主力版本（近 ${WEEK_DAYS} 天会话量 top2 ∪ 当日 top1）**
 
 $(adopt_md)
+
+$VERSION_NOTES_MD
 > $NOTE_MD
 MSG_END
 )"
@@ -1801,10 +1876,14 @@ REPORT="$STATE/reports/$DAY-weekly.md"
   [ -n "$VERSION_NOTES_MD" ] && printf '%s\n' "$VERSION_NOTES_MD"
   # 首屏 = 本周必修 + 修复进度（change crash-report-attention-tiers）。⛔ 这是**引用**：
   #    分析层段落仍原样追加在文末（spec「周报文档构成——数据层段落不得被分析层替换」）。
-  printf '## 本周必修\n\n> %s\n\n%s\n\n' "$WEEK_SRC_NOTE" "$WEEK_MD_URGENT"
-  printf '**🔧 修复进度**：%s\n\n' "$WEEK_MD_FIX"
+  # 首屏与日报同一骨架（用户 2026-12-21）：🚨 → 🔧 → 📋 → 📌 → 👀
+  printf '## 本周要点\n\n**🚨 紧急 · 开发要修**\n\n> %s\n\n%s\n\n' "$WEEK_SRC_NOTE" "$WEEK_MD_URGENT"
+  printf '%s\n\n' "$FIX_BLOCK_PLAIN"
+  printf '%s\n\n' "$WEEK_TALLY_PLAIN"
   printf '**📌 本周变化**：%s\n\n' "$WEEK_CHG_COUNTS"
+  [ -n "$WEEK_NET_MD" ] && printf '%s\n\n' "$WEEK_NET_MD"
   [ -n "$WEEK_OWNER_COV" ] && printf '%s\n\n' "$WEEK_OWNER_COV"
+  if [ -n "$WEEK_MD_WATCH" ]; then printf '**👀 观察 · 本周不用动**\n\n%s\n\n' "$WEEK_MD_WATCH"; fi
   printf '## 一、本周变化\n\n%s\n\n' "$CHANGES_MD"
   [ -n "$RECUR_MD" ] && printf '%s\n\n' "$RECUR_MD"
   [ -n "$RECUR_MD" ] && printf '> ⚠️ 「回归」指该 issue 在**上一轮基准日**（取基准里 `last` 的最大值，**不是「上周」**）无记录、本轮重新出现。判定窗口是崩溃段的滚动窗口——「消失」是**窗口内无事件**，⛔ 不等于「已修复」。⛔ 只给分数不给百分比：基准规模小（本轮 '"$SEEN_SIZE"' 项），百分比是伪精度。\n\n'
