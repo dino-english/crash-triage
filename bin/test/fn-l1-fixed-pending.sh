@@ -39,7 +39,7 @@ if grep -qF "select(.fix_commit != null)] | length' \"\$CRASH_JSON\"" "$ROOT/bin
 else
   echo "  ✅ 反扫失败不回落模型计数"; H_PASS=$((H_PASS+1))
 fi
-if grep -qF '本轮未判定「代码已修但未发版」' "$ROOT/bin/crash-daily.sh"; then
+if grep -qF '本轮未判定「🛠️ 已修未发版」' "$ROOT/bin/crash-daily.sh"; then
   echo "  ✅ 反扫失败会在卡片上说出来（⛔ 不静默）"; H_PASS=$((H_PASS+1))
 else
   echo "  ❌ 反扫失败没有说明——告警会静默消失"; H_FAIL=$((H_FAIL+1))

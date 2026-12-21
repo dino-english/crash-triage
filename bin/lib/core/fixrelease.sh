@@ -95,7 +95,7 @@ fix_verify_annotate() {
                        and (($t0 - ($d | strptime("%Y-%m-%d") | mktime)) / 86400 >= $days)) }))' <<<"$1"
 }
 
-# 状态 → 呈现文案（design D8）。**全仓唯一定义**：卡片 _chg_rows / _fix_rows 两条路径都调它——
+# 状态 → 呈现文案（design D8）。**全仓唯一定义**：周报 _chg_rows / _fix_rows、🔧 修复进度（fix_progress_md）与 L1 索引页都调它——
 # 旧写法两处各写一份 if/elif，且都以「其余一律修了仍在」兜底：新状态一进来就被说成修复无效（F1 / F35 同形）。
 # ⛔ 不设兜底归类：未列出的状态原样透出并打「❓」，MUST NOT 归入任一已知态（spec「两态不得被写死成一态」）。
 # 用法：fix_mark <status> <release_check> <old_build_events> <开关状态 OPEN|CLOSED|MUTED|空> [verified true|空]

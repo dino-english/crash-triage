@@ -4,7 +4,7 @@
 # ⛔ 本层是**纯函数**：所有输入经位置参数传入，输出经 stdout 返回；不读写文件、不查数据、
 #    不引用任何脚本全局变量（check-scripts 的 core 边界 lint 守着这条）。
 #
-# 三档：urgent（🚨 开发要修）/ release（⏳ 代码已修，等发版）/ watch（👀 今天不用动）。
+# 三档：urgent（🚨 开发要修）/ release（🛠️ 已修未发版，由 🔧 修复进度逐条列出）/ watch（👀 今天不用动）。
 # 一个 issue 只进一档，优先级 urgent > release > watch（spec crash-perf-attention-tiers）。
 
 # tier_classify：issue 级分档。
@@ -23,7 +23,7 @@
 #      早已平息的 issue 长期占据紧急档。
 #   ⛔ release_check != ok 时**不依据修复状态**判 urgent / release（spec「发版判定不可得」），
 #      只按台数与生命周期判——此时 why 不说「未修」，只说事实。
-#   ⏳ 的来源是 fixmap 里全部「已修未发版 + ok + OPEN」，**不要求本窗口有事件**——与现 L1
+#   release 档的来源是 fixmap 里全部「已修未发版 + ok + OPEN」，**不要求本窗口有事件**——与现 L1
 #      「代码已修但未发版」计数同一判定；本窗口无事件的 users 记 0。
 #   🔕 MUTED 一律 watch：静音是人做过的处置决定，不该再被顶到紧急档。
 tier_classify() {
@@ -62,7 +62,7 @@ tier_classify() {
         | $x + $t + {users:$u, fix_status:fs($i), fix_subject:subj($i), fix_commit:cmt($i), fixed_in:fin($i), state:stt($i)} ]
     ) as $a
     | ([ $a[].id ]) as $seen
-    # ⏳ 补齐：本窗口无事件、但 fixmap 判「已修未发版 + ok」且 OPEN 的
+    # release 档补齐：本窗口无事件、但 fixmap 判「已修未发版 + ok」且 OPEN 的
     | ( [ $m | to_entries[]
           | select(.value.status == "已修未发版" and (.value.release_check // "") == "ok")
           | select(($st[.key] // "") == "OPEN")
@@ -72,7 +72,7 @@ tier_classify() {
              fix_commit:(.value.commit // ""), fixed_in:(.value.fixed_in_version // ""),
              why:"代码已修，含修复的版本未上线"} ]
       ) as $extra
-    # ⏳ 档里 CLOSED 的不计（与现 FIXED_PENDING 只数 OPEN 同一判定）
+    # release 档里 CLOSED 的不计（与现 FIXED_PENDING 只数 OPEN 同一判定）
     | [ ($a + $extra)[] | select(.tier != "release" or .state == "OPEN") ]
       + [ $a[] | select(.tier == "release" and .state != "OPEN") | .tier = "watch" | .why = "代码已修（issue 非开启状态）" ]
     | sort_by([rank, -(.users)])

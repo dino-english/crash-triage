@@ -262,7 +262,7 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 红/黄/绿阈值集中在 `crash-daily.sh` 顶部常量（`CRASH_RATE_RED` 等）；判定统一走 `traffic_light()`，红档进 `red_line()` → `ALERTS`（文档摘要），黄档只进摘要不告警。空值 / 「无法计算」不判定，避免误告警。
 
 **卡片 header 颜色自 change `crash-report-attention-tiers`（2026-10-11）起由三档决定，不再由 `ALERTS` 决定**：
-有 🚨 红；否则日报报告版本集内有已修未发版、周报本周有变化为橙；其余绿。指标灯（含慢性红档）只在健康度面板着色，⛔ 不再单独让 header 变红——
+有 🚨 红；否则日报「🛠️ 已修未发版」标签 > 0（与标签同口径：近 90 天、发版判定可得、未关闭未静音）、周报本周有变化为橙；其余绿。指标灯（含慢性红档）只在健康度面板着色，⛔ 不再单独让 header 变红——
 2026-10-11 卡片 4 条 🔴 全是慢性状态（天天一样），真正要开发重修的「修了仍在」反而没出现。
 
 **三档分档**（`bin/lib/core/tier.sh`，纯函数，夹具 `bin/test/core-tier.sh` 用 10-11 生产数据作期望）：
@@ -559,7 +559,7 @@ L0（每小时告警）、L1、L2 同一口径。接口类谓词只有 `bin/lib/
   （时间线只追加不修改，写进一条回退值就永久打架）。
 
 判定是纯函数 `bin/lib/core/fixrelease.sh`（`fix_release_verdict` + 呈现文案 `fix_mark`，后者是全仓唯一定义，
-卡片两条路径与 L1 索引页都调它——旧写法两处各写 if/elif、都以「其余一律修了仍在」兜底）。
+周报 `_chg_rows` / `_fix_rows`、🔧 修复进度（`fix_progress_build`）与 L1 索引页都调它——旧写法两处各写 if/elif、都以「其余一律修了仍在」兜底）。
 
 ### 问题盘点 · 复发 ≠ 回归 · 已验证（2026-12-21，change `crash-report-issue-tally`）
 
@@ -633,7 +633,7 @@ fixmap 里存的值仍是「修了仍在」——`fix_release_verdict`、L1 告�
 - ⛔ **统计口径一个字不改**：事件计数 / 崩溃率 / 受影响安装继续来自 BigQuery 事件级，
   **不因 issue 被关闭而排除其事件**。开关状态只是标注列。
 - **六条渲染路径，改一条不够**（F35 / R4 同源）：明细表 markdown、明细表 DocxXML、
-  台账现状表、台账变更时间线、卡片 `_fix_rows`、卡片变化行。
+  台账现状表、台账变更时间线、周报文档 / message.md 的 `_fix_rows`、卡片变化行；2026-12-21 起还有两张卡片的 🔧 修复进度（`fix_progress_build` → `fix_progress_md`）与 📋 问题盘点的 🔕 已静音行（`issue_tally`）。
   ⚠️ DocxXML 那条还藏着一个：`xml_csv_table` 的链接列规格 `1:9:<prefix>` 里的 **9 是
   完整 32 位 id 的列号**，插列后改漏不报错，只会静默产出指向「最新」列的坏链接。
 - ⚠️ **事实层只有 FATAL**（`crash-issues-all.sql` 是 `is_fatal = TRUE`），且由 L2 周报写入。

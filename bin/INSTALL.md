@@ -28,7 +28,7 @@ L1 每天都跑，所以文档同步挂在它身上（最多 1 天延迟），�
 
 1. **重建索引页**（`DOC_INDEX_ID`，overwrite）——跟踪表数据每天变
 
-> ⚠️ **现状（2026-08-19）**：lark 块 API 不支持表格、`docx_builtin_import` 只能新建不能覆盖，所以「固定 ID 覆盖」改为**每次新建 + 回填**：L1 每天产 2 份文档（日报 + 索引页），索引页两入口（日报/周报最新）的 URL 由 agent 建完文档后回填占位符（`__DAILY_URL__` / `__INDEX_URL__`），卡片末尾带 `📄 详情` + `🗂 崩溃跟踪索引` 两个链接。因此各文档 URL 天天变，稳定入口靠每天卡片里的「索引」链接。
+> ⚠️ **现状**：2026-08-19 曾因 lark 块 API 不支持表格改成「每次新建 + 回填」；现在索引页是**固定文档**（`docs.json` 的 `index` 键），每天覆盖同一份（`deliver.sh` 的 `publish_doc` → `overwrite_doc`），日报 / 周报按日期键新建。索引页两个入口（日报 / 周报最新）的 URL 回填占位符（`__DAILY_URL__` / `__INDEX_URL__`）。卡片页脚是「📄 完整报告 · 🗂 崩溃跟踪索引 · 📁 全部报告」，日报、周报相同。
 
 > 台账由 **L2 独占产出**（change `crash-ledger-l2-ownership`）。本地源在 `$STATE/ledger/LEDGER.md`，同步到飞书文档 `TtpwdhgKroMH1DxJumojTflrppz`。L1 不再读写台账——索引页的「台账」入口是固定 URL，不是动态生成的文档。
 

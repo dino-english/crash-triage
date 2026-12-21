@@ -7,7 +7,7 @@ TBD - created by archiving change crash-owner-mention. Update Purpose after arch
 
 ### Requirement: 紧急项按模块 @ 负责人
 
-日报 🚨 紧急与周报 🚨 必修的每一条 SHALL 附该条的负责人 @ 及归属依据。⏳ 等发版 / 👀 观察 MUST NOT @ 任何人。
+日报、周报 🚨 紧急的每一条 SHALL 附该条的负责人 @ 及归属依据。🔧 修复进度 / 📋 问题盘点 / 👀 观察 MUST NOT @ 任何人。
 
 理由：三档改版后紧急项可见但未落到人；负责人表由团队提供（2026-10-21）。
 

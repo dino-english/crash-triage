@@ -1465,18 +1465,18 @@ if [ "$MCP_OK" = 1 ]; then
                     | select(.value.status == "已修未发版" and .value.release_check == "ok") | .key' "$FIXMAP_L1" 2>/dev/null || true)
     _fr_un="$(jq '[(.mapped // {})[] | select(.release_check != "ok")] | length' "$FIXMAP_L1" 2>/dev/null || echo 0)"
     if [ "${_fr_un:-0}" -gt 0 ] 2>/dev/null; then
-      FIX_RELEASE_NOTE="⚠️ 修复发版判定不可得（${_fr_un} 条），本轮「代码已修但未发版」未计入这些条目"
+      FIX_RELEASE_NOTE="⚠️ 修复发版判定不可得（${_fr_un} 条），本轮「🛠️ 已修未发版」未计入这些条目"
     elif [ "$REPOS_SYNCED" = 0 ]; then
       FIX_RELEASE_NOTE="⚠️ 业务仓库未同步，修复发版判定基于上次同步的提交与标签，可能滞后"
     fi
   else
     # ⛔ 原先回落到模型给的 fix_commit 计数——那正是「找到修复提交就报未发版」，不判发版。
     #    反扫失败时宁可不报，并在卡片上说出来（spec「发版判定不可得」场景）。
-    echo "  ⚠️ 修复状态反扫失败，本轮不判「代码已修但未发版」（详见 fixmap-scan.log）" >&2
-    FIX_RELEASE_NOTE="⚠️ 修复状态反扫失败，本轮未判定「代码已修但未发版」"
+    echo "  ⚠️ 修复状态反扫失败，本轮不判「已修未发版」（详见 fixmap-scan.log）" >&2
+    FIX_RELEASE_NOTE="⚠️ 修复状态反扫失败，本轮未判定「🛠️ 已修未发版」"
   fi
 
-  # ⛔ 「代码已修但未发版」不再进 🔴 摘要行（change crash-report-attention-tiers）：它进 ⏳ 档并**逐条列 id**。
+  # ⛔ 「代码已修但未发版」不再进 🔴 摘要行（change crash-report-attention-tiers）：它在 🔧 修复进度里**逐条列 id**（2026-12-21 前是 ⏳ 档）。
   #    原来只给一个计数——2026-10-11 本周第一的崩溃 8bc4b97e 就在这 7 个里，卡片上却没有它的名字。
   :
 fi
@@ -1515,7 +1515,7 @@ add_alert "$MCP_EMPTY_MSG"
 add_alert "$FACT_CACHE_MSG"
 
 # ── 三档分档（change crash-report-attention-tiers，design D1）──────────────────
-# 🚨 开发要修 / ⏳ 代码已修等发版 / 👀 今天不用动。判定全部确定性、不调模型（spec：日报分档为确定性规则）。
+# 🚨 开发要修 / 已修未发版（内部档名 release，由 🔧 修复进度逐条列出）/ 👀 今天不用动。判定全部确定性、不调模型（spec：日报分档为确定性规则）。
 # 报告版本集 = 最新 N 版 ∪ 告警判定版本。⛔ 不含「性能兜底」列——那是旧版本，只为性能段而来。
 tier_versions() { # $1=plat键 → 一行一个版本（新→旧）
   if [ "$1" = ios ]; then printf '%s\n%s\n' "$IOS_NEWEST" "$IOS_ALERT_VER"
@@ -1828,8 +1828,8 @@ cell() { # $1=plat $2=版本 $3=行键
     anr_count)      if [ "$1" = ios ]; then printf -- '— 无此概念（见冻结率）'
                     else val="$(mv_ "$1" "$2" errtype.anr_events)"
                       # 取数失败但 crash.state 仍是 ok 的边缘情形：空值要渲染成「—」，
-                      # 否则会打出「 次 /  人」这种看着像渲染坏了的东西
-                      [ -n "$val" ] && printf '%s 次 / %s 人' "$val" "$(mv_ "$1" "$2" errtype.anr_installs)" || printf -- '—'
+                      # 否则会打出「 次 /  台」这种看着像渲染坏了的东西
+                      [ -n "$val" ] && printf '%s 次 / %s 台' "$val" "$(mv_ "$1" "$2" errtype.anr_installs)" || printf -- '—'
                     fi;;
     anr_rate)       if [ "$1" = ios ]; then printf -- '— 无此概念'
                     else val="$(mv_ "$1" "$2" errtype.anr_rate_pct)"
@@ -1839,7 +1839,7 @@ cell() { # $1=plat $2=版本 $3=行键
     # 卡片专用紧凑行：草图承诺的是「20 次 / 10 人」与「48 次 0.74%」，
     # 而 crash_count / anr_rate 各自只给一半。文档保留原来的分行形态。
     crash_brief)    val="$(mv_ "$1" "$2" crash.events)"
-                    [ -n "$val" ] && printf '%s 次 / %s 人' "$val" "$(mv_ "$1" "$2" crash.affected)" || printf -- '—';;
+                    [ -n "$val" ] && printf '%s 次 / %s 台' "$val" "$(mv_ "$1" "$2" crash.affected)" || printf -- '—';;
     # 「卡死信号」行：双端指标不同但语义同源——Android 是 ANR（系统判定主线程无响应），
     # iOS 系统层无 ANR 概念，其可得的近似物是**冻结帧率**（>700ms 单帧，用户直接可感知的卡死）。
     # ⚠️ 旧写法是「— 无此概念（见冻结率）」——**指针指向一个卡片上不存在的行**（冻结率在精简时被砍掉了），
@@ -1863,7 +1863,7 @@ cell() { # $1=plat $2=版本 $3=行键
                       fi
                     fi;;
     nonfatal_count) val="$(mv_ "$1" "$2" errtype.nonfatal_events)"
-                    [ -n "$val" ] && printf '%s 次 / %s 人' "$val" "$(mv_ "$1" "$2" errtype.nonfatal_installs)" || printf -- '—';;
+                    [ -n "$val" ] && printf '%s 次 / %s 台' "$val" "$(mv_ "$1" "$2" errtype.nonfatal_installs)" || printf -- '—';;
     start_p50)      val="$(mv_ "$1" "$2" perf.p50)"
                     [ -n "$val" ] && printf '%sms%s' "$val" "$(perf_sample_note "$(mv_ "$1" "$2" perf.start_samples)" "$PERF_P50_SAMPLE_MIN")" || printf -- '— 样本不足';;
     start_p95)      val="$(mv_ "$1" "$2" perf.p95)"

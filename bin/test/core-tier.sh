@@ -30,7 +30,7 @@ _t_ids() { printf '%s' "$_t_out" | jq -r --arg t "$1" '[.[] | select(.tier==$t) 
 assert_eq "85c581ed" "$(_t_ids urgent)" \
   "10-11 只有 85c581ed 进紧急（修了仍在 + 7 天 2 台）；62f88f39/4d05f9e7 修了仍在但本窗口 0 台 → 不进"
 assert_eq "8bc4b97e 8b297547" "$(_t_ids release)" \
-  "等发版：8bc4b97e（10 台）排第一；无事件的 8b297547 也列出；CLOSED 的 09ee5ad3 不列（与 FIXED_PENDING 只数 OPEN 同判定）"
+  "已修未发版：8bc4b97e（10 台）排第一；无事件的 8b297547 也列出；CLOSED 的 09ee5ad3 不列（与 FIXED_PENDING 只数 OPEN 同判定）"
 assert_eq "a086ba79 af63b03d 3c8c9ac8" "$(_t_ids watch)" \
   "观察：长期 3 台 / 2 台 < 5；新增 1 台 < 2；同档按台数降序"
 assert_eq "1	2	3" "$(tier_counts "$_t_out")" "tier_counts 三档计数"
@@ -58,7 +58,7 @@ assert_eq "长期 · 修复发版判定不可得 · 7 天 6 台" \
   "$(printf '%s' "$_t_u" | jq -r '.[]|select(.id[0:8]=="44444444")|.why')" \
   "判定不可得：按台数进紧急，但理由不说「复发」也不说「未修」"
 assert_eq "watch" "$(printf '%s' "$_t_u" | jq -r '.[]|select(.id[0:8]=="55555555")|.tier')" \
-  "判定不可得的「已修未发版」不进等发版（spec：不得退回只比时间）"
+  "判定不可得的「已修未发版」不算已修未发版（spec：不得退回只比时间）"
 
 # 静音：人做过的处置决定，台数再多也只进观察
 assert_eq "watch" "$(tier_classify '[{"plat":"android","id":"66666666666666666666666666666666","users":9,"life":"🆕新增"}]' '{}' \

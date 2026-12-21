@@ -42,6 +42,7 @@ FACT_CACHE_BASELINE=<跑批前快照> bash bin/test/assert-fact-cache.sh   # 事
 4. 跑：`CRASH_REPORT_STATE_DIR=<副本> CRASH_REPORT_NO_DELIVER=1 REPOS_ROOT=<…> bash bin/crash-daily.sh`，放后台跑（钩子 R3）。本机 claude 登录正常，模型层也能验到。
 5. 读回：`lark-cli docs +create --as bot --content - < <副本>/publish/docs/daily.xml` 建临时文档，`docs +fetch` 读回，核完删掉（`drive +delete --as bot --type docx --file-token <文档 token> --yes`，不带 `--yes` 不删；⚠️ 参数名是 `--file-token` 不是 `--token`，写错时报 `unknown flag`、什么都没删，删完再 `docs +fetch` 一次，看到 `3380003` 才算删掉）；遇到 429 就退避重试。
    - ⛔ 副本上不要跑 `deliver.sh` 实投：副本的 `docs.json` 是生产的，当天的键（如 `daily-2026-12-20`）指向群里那份当天日报。自测模式只跳过索引页、归档和台账，仍会 `overwrite` 它（2026-12-20 用 `CRASH_REPORT_DRY_RUN=1` 预演时发现）。告警卡要实发，就在副本 `local.env` 里把 `CRASH_REPORT_DIAG_ALERT_CHAT_ID` 设成本机私聊，回放 L0（见下面 L0 一节的读回方法）。
+   - ⚠️ `docs +fetch` 默认 `--detail simple`，**不带任何样式**：底色、文字颜色、callout 底色全被省掉（12-21 实测源 757 处底色、读回 0 处）。改了配色或要核颜色，用 `--detail full`，颜色读回是 `rgb(…)` 写法（如绿色 `rgb(46,161,33)`）；只核文字和结构用默认即可。
    - 读回范围 = 这次改动碰到的产物：卡片、文档之外，改了台账显示就把 `ledger_sync` 里的三份（FATAL / NON_FATAL 现状表、时间线增量）拼成一份 markdown 临时文档读回；改了索引页就读回 `index_doc`（`index.xml`）。
 6. 收尾：删掉 scratchpad 里的副本。副本里有凭据和生产数据，⛔ 不留。⚠️ 删除放在**所有读回做完之后**：整跑时设 `CRASH_REPORT_BQ_CACHE=<scratchpad>/bq-l1` 之类的本地结果缓存，补验重跑照用；提前删掉再重跑，查询会重新计费，BigQuery 服务端缓存不一定接得住（2026-12-21：先清了副本和缓存，补验台账、索引页时重跑两条链路，160 个查询只命中 46 个，iOS 性能 6 条查询没有同文 SQL，计费 16.5 GiB）。
 

@@ -164,8 +164,8 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
                     # 「已发版待验」带旧包次数——处置相同（等升级），但量级要看得见。
                     # ⚠️ 无 release_check 字段（旧 fixmap / 夹具）按 ok 处理，原样透传。
                     elif $fix != null then
-                      # 已验证（change crash-report-issue-tally）：「已发版待验」的子集，周报 fix_verify_annotate 判出；
-                      # 无 verified 字段（L1 不判 / 旧 fixmap / 夹具）= false，行为与改前逐字节相同。
+                      # 已验证（change crash-report-issue-tally）：「已发版待验」的子集，L1 / L2 都由 fix_verify_apply（lib/common.sh）判出，台账只吃 L2 的 fixmap；
+                      # 无 verified 字段（旧 fixmap / 夹具）= false，行为与改前逐字节相同。
                       (($fix.status | if . == "修了仍在" then "复发" elif . == "已修待验" then "已修" else . end)) as $fst |
                       (if ($fix.release_check // "ok") != "ok" then "\($fst)·发版判定不可得"
                        elif $fix.status == "已发版待验" then

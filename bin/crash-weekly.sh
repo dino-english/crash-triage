@@ -1610,7 +1610,7 @@ WEEK_CHG_TABLE="$(jq -rn --argjson d "$DIFF" --argjson fx "$FIX_PROGRESS" --argj
              + " | \($r.ev) | \(([$fx[] | select(.id == $r.id) | .mark][0]) // "—") |" ] | join("\n"))
     end' 2>/dev/null || echo "")"
 
-# 必修项带上修复状态（用户 2026-10-11 采纳）：模型可能把「已修未发版」的 issue 排成 P0——那条该催发版，
+# 🚨 紧急项带上修复状态（用户 2026-10-11 采纳）：模型可能把「已修未发版」的 issue 排成 P0——那条该催发版，
 # 不该再派人去修。状态取 FIX_PROGRESS 的 mark（fix_mark 唯一定义），⛔ 不在这里另判。
 # ⚠️ 只给模型路径加：规则路径的理由本身就带修复状态（「修了仍在：修复 … 已随 … 发版」），再加一行是重复。
 if [ "$WEEK_TIER_SRC" = model ]; then
@@ -1822,11 +1822,12 @@ ${WEEK_TALLY_PLAIN}
 
 **📌 本周变化**：${WEEK_CHG_COUNTS}
 ${WEEK_NET_MD}
-${WEEK_OWNER_COV}
 
 $CHANGES_MD
+
+${WEEK_OWNER_COV}
 ${_wk_md_watch}
-**🚀 主力版本（近 ${WEEK_DAYS} 天会话量 top2 ∪ 当日 top1）**
+**📈 健康度**　主力版本 · 近 ${WEEK_DAYS} 天 · 会话量 top2 ∪ 当日 top1
 
 $(adopt_md)
 
@@ -1874,7 +1875,7 @@ REPORT="$STATE/reports/$DAY-weekly.md"
   printf '> 取数区间 %sd：**%s**\n' "$WEEK_DAYS" "$WIN_FULL"
   printf '> 窗口起点 = 本次跑批时刻 − %s 天（SQL 下界）；终点 = sessions 活表实际取到的最新数据。\n' "$WEEK_DAYS"
   [ -n "$VERSION_NOTES_MD" ] && printf '%s\n' "$VERSION_NOTES_MD"
-  # 首屏 = 本周必修 + 修复进度（change crash-report-attention-tiers）。⛔ 这是**引用**：
+  # 首屏 = 🚨 紧急 + 🔧 修复进度 + 📋 问题盘点（change crash-report-attention-tiers / crash-report-issue-tally）。⛔ 这是**引用**：
   #    分析层段落仍原样追加在文末（spec「周报文档构成——数据层段落不得被分析层替换」）。
   # 首屏与日报同一骨架（用户 2026-12-21）：🚨 → 🔧 → 📋 → 📌 → 👀
   printf '## 本周要点\n\n**🚨 紧急 · 开发要修**\n\n> %s\n\n%s\n\n' "$WEEK_SRC_NOTE" "$WEEK_MD_URGENT"

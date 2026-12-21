@@ -42,7 +42,7 @@ TBD - created by archiving change crash-report-attention-tiers. Update Purpose a
 
 - **WHEN** 本轮 🚨 为空
 - **THEN** 卡片标题判词 MUST 写「今日无需开发处理」（周报「本周无需开发处理」），标签照样给出三项计数
-- **AND** header 模板：日报报告版本集内有已修未发版为橙、周报本周有变化为橙，否则为绿
+- **AND** header 模板：日报「🛠️ 已修未发版」标签 > 0 为橙（与标签同口径）、周报本周有变化为橙，否则为绿
 - **AND** 🚨 段 MUST 写明「本轮无需开发处理的崩溃」，MUST NOT 留空白段落——空段会被读成取数失败
 
 #### Scenario: 每条紧急项自带理由与入口
