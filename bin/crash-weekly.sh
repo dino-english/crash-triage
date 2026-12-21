@@ -1497,12 +1497,13 @@ else
 fi
 if [ "$WEEK_TIER_SRC" = "model" ]; then
   # 补标题 / 台数 / 链接（模型只给 id + 优先级 + 一句话，标题与台数以数据层快照为准，⛔ 不信模型自报的数）
+  # 模型照抄 fixmap 存值写「修了仍在」，显示统一叫「复发」（用户 2026-12-21 定）：在这一处换，卡片 / message.md / 文档同源
   _wk_items='[]'
   while IFS=$'\t' read -r _wp _wi _wpr _wa _ww; do
     [ -n "$_wi" ] || continue
     _wk_items="$(printf '%s' "$_wk_items" | jq -c --arg p "$_wp" --arg i "$_wi" --arg pr "$_wpr" --arg a "$_wa" --arg w "$_ww" \
       --arg t "$(_wk_title_of "$_wp" "$_wi")" --arg u "$(_wk_users_of "$_wp" "$_wi")" --arg url "$(issue_url "$_wp" "$_wi")" \
-      '. + [{plat:$p, id:$i, priority:$pr, action:$a, why:$w, title:$t, users:($u|tonumber? // 0), url:$url}]')"
+      '. + [{plat:$p, id:$i, priority:$pr, action:($a | gsub("修了仍在"; "复发")), why:($w | gsub("修了仍在"; "复发")), title:$t, users:($u|tonumber? // 0), url:$url}]')"
   done < <(printf '%s' "$PRIO_JSON" | jq -r '.items[] | [.plat, .id, .priority, .action, .why] | @tsv' 2>/dev/null || true)
   WEEK_URGENT="$(printf '%s' "$_wk_items" | jq -c '[.[] | select(.priority == "P0" or .priority == "P1")]')"
   WEEK_WATCH="$(printf '%s' "$_wk_items" | jq -c '[.[] | select(.priority == "P2")]')"
@@ -1522,7 +1523,7 @@ else
     [ -n "$_ui" ] || continue
     _wk_urls="$(printf '%s' "$_wk_urls" | jq -c --arg i "$_ui" --arg u "$(issue_url "$_up" "$_ui")" '. + {($i): $u}')"
   done < <(printf '%s' "$_wk_t" | jq -r '.[] | [.plat, .id] | @tsv' 2>/dev/null || true)
-  # ⏳ 在周报里归「修复进度」段，不进 🚨 / 👀
+  # 已修未发版在周报里归 🔧 修复进度段，不进 🚨 / 👀
   WEEK_URGENT="$(printf '%s' "$_wk_t" | jq -c --argjson u "$_wk_urls" '[.[] | select(.tier == "urgent") | . + {priority:"", action:"", url:($u[.id] // "")}]')"
   WEEK_WATCH="$(printf '%s' "$_wk_t" | jq -c --argjson u "$_wk_urls" '[.[] | select(.tier == "watch") | . + {priority:"", action:"", url:($u[.id] // "")}]')"
 fi
@@ -2005,7 +2006,8 @@ REPORT="$STATE/reports/$DAY-weekly.md"
   fi
   if [ "$ANALYSIS_OK" = "1" ] && [ -s "$TRIAGE_REPORT" ]; then
     printf '\n## 分析层 · 根因分析（模型产出，**未经人工复核**）\n\n'
-    awk 'h==0 && /^# /{h=1; next} {print}' "$TRIAGE_REPORT"
+    # 模型报告照抄 fixmap 存值写「修了仍在」，显示统一叫「复发」（用户 2026-12-21 定）；报告文件本身不改
+    awk 'h==0 && /^# /{h=1; next} {gsub(/修了仍在/, "复发"); print}' "$TRIAGE_REPORT"
   fi
 } > "$REPORT"
 
