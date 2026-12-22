@@ -1808,14 +1808,14 @@ CARD_JSON="$(jq -n \
        + (if $wow != "" then [{tag:"markdown", content:g($wow)}] else [] end)
        + (if ($chd | length) > 0 then [
            {tag:"markdown", content:("**" + $dt + "**"), margin:"10px 0px 0px 0px"},
-           {tag:"chart", color_theme:"brand", height:"auto",
+           {tag:"chart", color_theme:"brand", height:((($chd | length) * 32 + 72 | tostring) + "px"),
             chart_spec:{type:"bar", direction:"horizontal", data:{values:$chd}, xField:"v", yField:"k",
                         label:{visible:true, position:"outside"}, tooltip:{visible:true}}}]
            + (if $dn != "" then [{tag:"markdown", content:$dn}] else [] end)
           else [] end)
        + (if ($chp95 | length) > 0 then [
            {tag:"markdown", content:("**🚀 启动 P95 趋势** " + g("主力版本 · 样本不足的周不画")), margin:"10px 0px 0px 0px"},
-           {tag:"chart", color_theme:"complementary",
+           {tag:"chart", color_theme:"complementary", height:"240px",
             chart_spec:{type:"line", data:{values:$chp95}, xField:"x", yField:"y", seriesField:"type",
                         legends:{visible:true, position:"bottom"}}}]
           else [] end)

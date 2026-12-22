@@ -118,4 +118,13 @@ else
 fi
 rm -f "$BAD_SRC"
 
+echo "── ⑤ 图表高度：固定 px，⛔ 不用 auto（手机默认 1:1，柱子撑满正方形） ──"
+base; WEEK_VERDICT="本周无需开发处理"; WEEK_N_URGENT=0; WEEK_URGENT='[]'
+CHART_DRILL='[{"k":"09ee5ad3 GetModuleObject","v":40},{"k":"677eb411 WebKit","v":12},{"k":"04deebf6 objc_release","v":5}]'
+DRILL_TITLE="🔍 iOS 2.2.0 崩溃率 0.31% 为什么红 · 按 issue"
+CHART_P95='[{"x":"2026-12-14","type":"iOS 2.2.0","y":2100},{"x":"2026-12-21","type":"iOS 2.2.0","y":2300}]'
+OUT="$(h_run card)"; RC=$?
+h_assert_eq 0 "$RC" "带两张图 rc=0"
+h_assert_eq "168px|240px" "$(printf '%s' "$OUT" | jq -r '[.. | objects | select(.tag == "chart") | .height] | join("|")')" "下钻柱图 3 根 → 168px；P95 折线 240px"
+
 h_summary

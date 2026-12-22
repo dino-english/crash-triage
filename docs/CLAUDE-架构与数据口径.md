@@ -367,6 +367,7 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 - **markdown 块里的表格语法**（`| a | b |\n|---|---|`）渲染为表格、**链接可点**、可进折叠面板——面板内要「对齐成列 + 能点 id」就用它。
   ⚠️ `im +messages-mget` 读回时 markdown 表格里的链接被压平成文本——读回看不到 ≠ 点不了，可点性只能在客户端点。
 - header `subtitle` / `text_tag_list` 可用；`chart` 横向条形 + `markLine` 被接受（深色模式下的参考线颜色未实测）。
+- **`chart` 一律给固定 `height`（px），⛔ 不用 `auto`**（2026-12-22）：官方图表组件文档写明 `auto` 按 `aspect_ratio` 算高，手机默认 1:1、电脑 16:9，所以手机上 3 根柱子的下钻图会撑满一个和卡片同宽的正方形。条形图按柱数算：柱数 × 32 + 72（3 根 168px，启动下钻上限 8 根 328px）；周报启动 P95 折线图 240px。给了 px 时 `aspect_ratio` 失效。读回在 `property.heightValue`（`{"type":"pixels","value":168}`）。夹具 `bin/test/fn-chart-height.sh`、`fn-week-card.sh` ⑤。
 - **大小上限**（2026-12-21）：卡片消息请求体 30 KB，超了报 230025、整张发不出去。`deliver.sh` 的 `send_card` 发 `jq -c` 压缩后的 JSON（缩进占约 29%；card.json 归档文件不改），发前用 `card_req_bytes` 估算：按 JSON 字符串转义算，`<` `>` `&` 各按 6 字节算（lark-cli 是 Go，`encoding/json` 默认转成 `\u003c` 一类），预算 29000。超了把 `collapsible_panel` 换成一行省略提示再量；还超就 `fail`。实发读回核过：压缩发送和带缩进发送，飞书存下的卡片一字不差（`raw_card_content` 两份均 104443 字节）。
 
 ### 报告结构：汇总 / 版本对照 / 明细

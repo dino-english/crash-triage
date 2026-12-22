@@ -2236,8 +2236,9 @@ _drill_trend() { # $1=本版值 $2=上一版值 $3=上一版 $4=单位 → 「�
     "$(awk -v c="$1" -v p="$2" 'BEGIN{ if (p+0==0) print "无可比"; else if ((c-p)/p > 0.05) print "在变差"; else if ((p-c)/p > 0.05) print "在改善，属老问题"; else print "持平，属老问题" }')"
 }
 _chart() { # $1=values JSON [{k,v}] $2=红线（可空）$3=红线标签 → chart 元素 JSON
+  # ⚠️ 高度按柱数给固定 px，⛔ 不用 height:"auto"：auto 按宽高比算高，手机默认 1:1，3 根柱子会撑满一个正方形（官方图表组件文档）
   jq -cn --argjson vals "$1" --arg red "$2" --arg rl "$3" '
-    {tag:"chart", color_theme:"brand", height:"auto",
+    {tag:"chart", color_theme:"brand", height:((($vals | length) * 32 + 72 | tostring) + "px"),
      chart_spec:({type:"bar", direction:"horizontal", data:{values:$vals}, xField:"v", yField:"k",
                   label:{visible:true, position:"outside"}, tooltip:{visible:true},
                   axes:[{orient:"bottom", visible:true}, {orient:"left", visible:true, domainLine:{visible:false}}]}
