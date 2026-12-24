@@ -413,6 +413,7 @@ fi
 # 结构：{"<32位id>": {"first":"YYYY-MM-DD","last":"YYYY-MM-DD"}}，保留 90 天。
 SEEN_FILE="$STATE/issue-seen.json"
 SEEN_KEEP_DAYS="${CRASH_REPORT_SEEN_KEEP_DAYS:-90}"
+SEEN_CUTOFF="$(day_ago "$SEEN_KEEP_DAYS")"   # 渲染清理与落盘闸门共用一个值
 SEEN_NEXT_FILE="$OUT_DIR/issue-seen-next.json"
 [ -s "$SEEN_FILE" ] || echo '{}' > "$SEEN_FILE"
 
@@ -502,7 +503,7 @@ if [ -x "$ROOT/bin/render-ledger.sh" ]; then
   #    （`${9:?}`），⛔ 漏传当场炸，不会静默把整张表渲成「无结论」——那正是 REPOS_ROOT
   #    漏 export 那次的失效形态（子进程有自己的默认值，不报错、只出坏数据）。
   RENDER_OUT="$("$ROOT/bin/render-ledger.sh" "$SNAP_NEW" "$FIXMAP_FILE" "$PREV_TABLE_FILE" \
-    <(echo "$DIFF") "$DAY" "__REPORT_URL__" "$SEEN_FILE" "$(day_ago "$SEEN_KEEP_DAYS")" \
+    <(echo "$DIFF") "$DAY" "__REPORT_URL__" "$SEEN_FILE" "$SEEN_CUTOFF" \
     "$DISPO_FILE" \
     2>"$OUT_DIR/render-ledger.log")" \
     && LEDGER_RENDER_OK=1 || echo "  ⚠️ 台账渲染失败，本轮跳过台账更新（详见 render-ledger.log）"
@@ -517,6 +518,17 @@ if [ -x "$ROOT/bin/render-ledger.sh" ]; then
 else
   echo "  ⚠️ bin/render-ledger.sh 不存在，跳过台账渲染"
 fi
+
+# 生命周期基准落盘闸门：保留期内的旧条目一条都不能少（顶层函数供 bin/test/fn-ledger-seen-guard.sh 抽原文来测；
+# 调用点在跑批收尾的基准提升处）。
+# ⛔ 判据不能只是「是个 object」：'{}' 也是 object，会静默清空全部历史（F83）。
+# 任一文件读不出来、有条目结构不对，jq 都非零退出 → 不落盘。
+seen_next_ok() { # $1=本轮算出的基准 $2=现有基准 $3=保留期起点
+  [ -s "$1" ] && jq -e --slurpfile old "$2" --arg cut "$3" '
+    type == "object"
+    and (([($old[0] // {}) | to_entries[] | select(.value.last >= $cut) | .key] - keys) | length == 0)
+  ' "$1" >/dev/null
+}
 
 # 时间线增量查重（顶层函数只为让 bin/test/fn-ledger-tl-dedup.sh 抽原文来测；调用点在下方台账更新段）。
 # 查重键取「 · [周报](」之前的正文：同一条目不同轮次的链接不同（未投递是占位符、
@@ -2063,10 +2075,11 @@ cp "$SNAP_NEW" "$SNAP_LAST"
 # ⛔ 基准内容**只由 render-ledger.sh 算**（第 ④ 段），这里只负责落盘：first_seen 的取值优先级
 #    在渲染器里已实现一次，调用方再算一遍必然漂移（2026-08-24 实测：调用方按 `first=今天`
 #    播种，下一轮反过来把台账里真实的历史首次纳入日期全覆盖成了当天）。
-if [ -s "$SEEN_NEXT_FILE" ] && jq -e 'type == "object"' "$SEEN_NEXT_FILE" >/dev/null 2>&1; then
-  cp "$SEEN_NEXT_FILE" "$SEEN_FILE"
+if seen_next_ok "$SEEN_NEXT_FILE" "$SEEN_FILE" "$SEEN_CUTOFF"; then
+  # 先写临时文件再改名：直接 cp 写到一半被杀会留下 0 字节基准，下一轮当首次启用重建，历史照样丢
+  cp "$SEEN_NEXT_FILE" "$SEEN_FILE.tmp" && mv "$SEEN_FILE.tmp" "$SEEN_FILE"
 else
-  echo "  ⚠️ 生命周期基准未产出，保持上一轮不变（下轮三态退回两态，不影响其余产物）"
+  echo "  ⚠️ 生命周期基准未产出或会丢掉历史条目，保持上一轮不变（查 $OUT_DIR/render-ledger.log 和 ${SEEN_FILE}）"
 fi
 
 PUBLISH_DIR="$STATE/publish"

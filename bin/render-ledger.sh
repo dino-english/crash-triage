@@ -114,7 +114,8 @@ fi
 # 会把全部 issue 误判成回归（crash-daily.sh:830 已踩过同一个坑）。
 SEEN_JSON='{}'; SEEN_PREV_DAY=""; LIFECYCLE_OK=0
 if [ -n "$SEEN_FILE" ] && [ -s "$SEEN_FILE" ]; then
-  SEEN_JSON="$(jq -c '.' "$SEEN_FILE" 2>/dev/null || echo '{}')"
+  # ⛔ 读不出来必须中止，不得当作空基准：空基准会让第 ④ 段只剩本轮条目，落盘就丢掉全部历史（F83）
+  SEEN_JSON="$(jq -c '.' "$SEEN_FILE")" || { echo "❌ 生命周期基准损坏，无法解析：$SEEN_FILE" >&2; exit 1; }
   SEEN_PREV_DAY="$(printf '%s' "$SEEN_JSON" | jq -r '[.[].last] | max // ""' 2>/dev/null || echo "")"
   [ "$(printf '%s' "$SEEN_JSON" | jq 'length' 2>/dev/null || echo 0)" -gt 0 ] && LIFECYCLE_OK=1
 fi
@@ -319,6 +320,8 @@ done < <(jq -r '.mapped // {} | to_entries[] | select((.value.release_check // "
 # ── ④ 更新后的生命周期基准 ─────────────────────────────
 # first 的取值与表格行逐字相同（基准的 first 优先，其次上一版表格的首次纳入，最后本轮日期）。
 # ⚠️ last 一律刷成本轮日期；超期条目按 SEEN_CUTOFF 清理（缺省则不清理）。
+# ⛔ 算不出来就输出**空**，不得回落成 '{}'：'{}' 是合法的 object，调用方会当成有效基准覆盖全部历史（F83）。
+#    空输出 = 「未产出」，调用方保持上一轮不变；jq 的报错留在 stderr（调用方落进 render-ledger.log）。
 SEEN_NEXT="$(jq -c --argjson prev "$PREV_JSON" --argjson seen "$SEEN_JSON" \
   --arg day "$DAY" --arg cut "$SEEN_CUTOFF" '
   # ⛔ ANR 必须一起进基准：现状表已经在渲染它们，基准里没有就等于每轮 $s 都是 null，
@@ -331,7 +334,7 @@ SEEN_NEXT="$(jq -c --argjson prev "$PREV_JSON" --argjson seen "$SEEN_JSON" \
   | from_entries
   | . as $cur
   | (if $cut == "" then $seen else ($seen | with_entries(select(.value.last >= $cut))) end) + $cur
-' "$SNAPSHOT" 2>/dev/null || echo '{}')"
+' "$SNAPSHOT")" || { echo "❌ 生命周期基准计算失败，本轮不产出基准" >&2; SEEN_NEXT=""; }
 
 printf '%s\x1e%s\x1e%s\x1e%s' "$TABLE_MD" "$TIMELINE_LINES" "$NF_TABLE" "$SEEN_NEXT"
 exit
