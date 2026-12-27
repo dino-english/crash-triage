@@ -46,10 +46,10 @@ WRAP = re.compile(r"^(FIRCLS|FIRCrashlytics|FirebaseNonFatalReporter|NonFatalRep
 MAX_FRAMES = 200
 H_LOG, H_STACK, H_MORE = "处理记录", "先看这几行", "要继续查"
 HINT = "✍️ 要写记录：选中这一行，点评论。不需要 Firebase 权限，可以 @ 同事。"
-# note 格式（维护者 10-15、10-27 定）。同一条规则在团队插件 dino-crashlytics-note 和 hermes-ops 的 crashlytics MCP 里各有一份，改要一起改。
+# note 格式（维护者 10-15、10-27 定）。同一条规则在 hermes-ops 的 crashlytics MCP 里也有一份，改要一起改。
 NOTE_OK = re.compile(r"^\d+\.\d+\.\d+ (修复|归因改进（非根因修复）|观察（非根因修复）)：(?=\S)")
 NOTE_CMD = re.compile(r"^\s*写入\s*note\s*[:：]\s*(.*)$", re.I | re.S)
-# 末尾的署名：（a 写）、（b 改）、（a 写，b 改）。插件和对外的 crashlytics MCP 用同一套
+# 末尾的署名：（a 写）、（b 改）、（a 写，b 改）。对外的 crashlytics MCP 用同一套
 NOTE_SIGN = re.compile(r"\s*（(?:[^（），]{1,40} 写，)?[^（），]{1,40} [写改]）$")
 NOTE_EXAMPLE = "写入note：2.5.0 修复：登录页返回时不再重复释放，已合入 dev-2.5.0。保持 OPEN，发版后验证。"
 
