@@ -50,7 +50,7 @@ TBD - created by archiving change crash-report-attention-tiers. Update Purpose a
 - **WHEN** 呈现一条 🚨
 - **THEN** MUST 写明平台、标题、issue 短 id、一句「为什么紧急」与 7 天影响台数
 - **AND** 影响量 MUST 写「台」（`installation_uuid` 去重），MUST NOT 写「人」
-- **AND** MUST 提供指向该 issue 控制台的直达按钮
+- **AND** MUST 提供指向该 issue 堆栈页的直达按钮（页面没建成时指向控制台）
 
 #### Scenario: 同一状态只有一个叫法
 

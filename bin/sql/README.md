@@ -47,6 +47,7 @@ q_render perf-screens.sql TABLE="$TBL" LCD_START=2026-12-17 LCD_END=2026-12-19 V
 | `perf-screens.sql` | 页面慢帧率 / 冻结帧率 | `firebase_performance` |
 | `perf-network.sql` | 自家 API 的 P50/P95 延迟与错误率 | `firebase_performance` |
 | `perf-traces.sql` | 启动耗时等自定义 trace | `firebase_performance` |
+| `crash-issue-stacks.sql` | 指定 issue 的代表堆栈与影响范围（堆栈页用；占位符 `PLAT` / `TABLE` / `DAYS` / `IDS`） | `firebase_crashlytics` |
 | `sessions-by-version.sql` | 各版本会话数 / 设备数（**修复验证的分母**） | `firebase_sessions` |
 | `crash-issues.sql` | 致命崩溃 issue 聚合（issue_id / title / 事件数 / 最新时间戳） | `firebase_crashlytics` |
 | `crash-rate.sql` | 崩溃率（分子 `firebase_crashlytics` 事件数 / 分母 `firebase_sessions` 会话数） | 双表 |

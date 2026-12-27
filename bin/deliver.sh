@@ -134,6 +134,7 @@ echo "=== 投递 $TYPE · $DAY · run $RUN_ID ==="
 # Dino 崩溃 & 性能日/周报
 #   ├─ L1 日报        ← 日报文档（每天新建，都堆在这个目录里）
 #   ├─ L2 周报        ← 周报文档（每周新建）
+#   ├─ Issue 堆栈     ← 每个 issue 一页，网址固定、只换变化的段落（bin/issue-pages.py）
 #   └─ 索引 / 台账镜像 ← 固定两份，原地覆盖，放父目录根部
 #
 # 按「名字」查而不是每次新建：否则每天会多出一个同名文件夹。查到就复用，查不到才建，
@@ -142,6 +143,7 @@ FOLDER_CACHE="$STATE/folders.json"
 FOLDER_ROOT_NAME="${CRASH_REPORT_FOLDER:-Dino 崩溃 & 性能日/周报}"
 FOLDER_DAILY_NAME="${CRASH_REPORT_FOLDER_DAILY:-L1 日报}"
 FOLDER_WEEKLY_NAME="${CRASH_REPORT_FOLDER_WEEKLY:-L2 周报}"
+FOLDER_ISSUE_NAME="${CRASH_REPORT_FOLDER_ISSUE:-Issue 堆栈}"
 
 cache_get() { [ -s "$FOLDER_CACHE" ] && jq -r --arg k "$1" '.[$k] // empty' "$FOLDER_CACHE" 2>/dev/null || true; }
 cache_put() {
@@ -483,6 +485,24 @@ archive_append() { # $1=文档 URL
   return 0
 }
 
+# ── issue 堆栈页（change add-issue-stack-pages）────────────────
+# 发布前把产物里的 Firebase 链接换成堆栈页链接（多数同事没有 Firebase 权限），发完卡片再更新已有的页。
+# ⛔ 任何失败都只降级：没换成的保留 Firebase 链接，不挡投递、不进 fail。
+# ⚠️ 自测（非群投递）另放一个目录、另记一份状态：不得去改群里那批页，也不得把自测页记进正式状态。
+issue_pages() { # $1=link|link-ledger|refresh  $2=日报根目录 token（refresh 不用） $3..=要换链接的文件
+  local mode="$1" root="${2:-}" name="$FOLDER_ISSUE_NAME" store="$STATE/issue-pages.json" folder=""
+  if [ $# -ge 2 ]; then shift 2; else shift; fi
+  if [ "$DRY_RUN" = "1" ]; then echo "  [dry-run] issue 堆栈页：$mode $*"; return 0; fi
+  if [ "$IS_PROD" != "1" ]; then name="${name}（自测）"; store="$STATE/issue-pages-test.json"; fi
+  if [ "$mode" != refresh ]; then
+    [ -n "$root" ] && folder="$(ensure_folder "$name" "$root")"
+    set -- "$folder" "$@"
+  fi
+  ISSUE_PAGES_STORE="$store" bash "$ROOT/bin/issue-pages.sh" "$mode" "$@" \
+    || echo "  ⚠️ issue 堆栈页（${mode}）没有全部完成，见上方原因；没换成的链接仍指向 Firebase，不影响投递"
+  return 0
+}
+
 # 只重发卡片、不碰文档：排版调整后想让群里看到新卡片，但文档内容没变、不该再导一遍。
 # 占位符从文档台账里取已有 URL，因此不依赖本轮是否建过文档。
 CARD_ONLY="${CRASH_REPORT_CARD_ONLY:-0}"
@@ -579,10 +599,12 @@ _lark_write_ok() { # $1=lark-cli 的 JSON 输出 → 0=真生效 / 1=未生效
 #    2026-10-02 两张表逐列实测：表头、处置状态、本次状态往返一字不差；标题 / 位置 / 异常有噪声。
 # ⛔ 旧指纹只有「行数 + 8 位 id 集合」，处置状态与表头全不在里面——测试文档里只改 3 行状态，
 #    投递打「✅ 一致，跳过替换」，**状态更正被静默丢弃**；改表结构同理（F60）。
+# ⚠️ 堆栈页链接与「📝 N 条 note，最新 MM-DD」也收进来（2026-12-27 实测往返一字不差）：
+#    不收的话，只有链接或 note 变了的那一周会判「一致」，台账就停在旧链接、旧 note 上。
 # ⚠️ 状态列按**表头名**定位（两张表列序不同，NON_FATAL 没有「本次状态」）；`\|` 先换占位再切，防列错位。
-_ledger_fingerprint() { # stdin → "<数据行数>:<8 位 id 集合>:<表头>:<id=状态列… 集合>"
+_ledger_fingerprint() { # stdin → "<数据行数>:<8 位 id 集合>:<表头>:<id=状态列… 集合>:<堆栈页链接与 note 摘要>"
   local _t; _t="$(cat)"
-  printf '%s:%s:%s:%s' \
+  printf '%s:%s:%s:%s:%s' \
     "$(printf '%s\n' "$_t" | grep -c '^| ' 2>/dev/null || true)" \
     "$(printf '%s\n' "$_t" | grep -oE '\b[0-9a-f]{8}\b' 2>/dev/null | sort -u | tr '\n' ',' || true)" \
     "$(printf '%s\n' "$_t" | awk '
@@ -601,7 +623,8 @@ _ledger_fingerprint() { # stdin → "<数据行数>:<8 位 id 集合>:<表头>:<
                  if (idc && match(c[idc], /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/))
                    id=substr(c[idc], RSTART, 8)
                  s=id; for (i=2; i<n; i++) if (want[i]) s=s "=" c[i]
-                 print s }' | sort | tr '\n' ',' || true)"
+                 print s }' | sort | tr '\n' ',' || true)" \
+    "$(printf '%s\n' "$_t" | grep -oE '/docx/[A-Za-z0-9]+|📝 [0-9]+ 条 note，最新 [0-9-]+' 2>/dev/null | sort | tr '\n' ',' || true)"
 }
 
 _ledger_replace_table() { # $1=doc $2=heading_id $3=内容文件 $4=格式 $5=日志标签 → 0成功/1失败
@@ -747,6 +770,7 @@ case "$TYPE" in
     # 优先彩色 XML；失败回退 markdown 导入（保证链路不因排版功能挂掉）
     # 日报每天一份（跨天留痕），但**同一天重跑覆盖当天那份**——否则每次重试都多一份同名文档
     DAILY_XML="$(m create_doc.xml_file)"
+    issue_pages link "$F_ROOT" "$CARD" "$DAILY_FILE" "$DAILY_XML" "$INDEX_FILE" "$(m index_doc.xml_file)"
     if [ -s "$DAILY_XML" ]; then
       URL_DAILY="$(publish_doc "$DAILY_XML" "$DAILY_TITLE" "" "$F_DAILY" "daily-$DAY" xml "$DAILY_FILE")"
     else
@@ -803,6 +827,7 @@ case "$TYPE" in
     send_card "$CARD"
     # 归档必须在卡片发出后追加：先追加再发的话，发送失败会留下指向「已投递报告」的假记录
     archive_append "$URL_DAILY"
+    issue_pages refresh
     ;;
 
   weekly)
@@ -823,6 +848,7 @@ case "$TYPE" in
     URL_REPORT=""
     if [ "$WEEKLY_QUIET" = "0" ]; then
       REPORT_XML="$(m create_doc.xml_file)"
+      issue_pages link "$F_ROOT" "$CARD" "$REPORT_FILE" "$REPORT_XML"
       if [ -s "$REPORT_XML" ]; then
         URL_REPORT="$(publish_doc "$REPORT_XML" "$REPORT_TITLE" "" "$F_WEEKLY" "weekly-$DAY" xml "$REPORT_FILE")"
       elif [ -n "$REPORT_FILE" ]; then
@@ -880,6 +906,8 @@ case "$TYPE" in
           [ -s "$LEDGER_TIMELINE_FILE" ] && fill "$LEDGER_TIMELINE_FILE" "__REPORT_URL__" "$URL_REPORT"
           [ -s "$LEDGER_LOCAL_FILE" ] && fill "$LEDGER_LOCAL_FILE" "__REPORT_URL__" "$URL_REPORT"
         fi
+        # 只换投递用的副本；本地 LEDGER.md 保留 Firebase 链接，下一轮沿用与查重都读它
+        issue_pages link-ledger "$F_ROOT" "$LEDGER_TABLE_FILE" "$LEDGER_NF_FILE" "$LEDGER_TIMELINE_FILE"
         if [ -s "$LEDGER_TIMELINE_FILE" ]; then
           sync_ledger "$LEDGER_DOC_ID" "$LEDGER_TABLE_FILE" markdown "$LEDGER_TIMELINE_FILE" markdown "$LEDGER_LOCAL_FILE" "$LEDGER_NF_FILE" \
             || echo "  ⚠️ 台账同步未完成（详见上方日志），数据已落本地 ${LEDGER_LOCAL_FILE}，下次跑批会重试"
@@ -889,6 +917,7 @@ case "$TYPE" in
         fi
       fi
     fi
+    issue_pages refresh
     ;;
 
   *) fail "未知的清单类型：$TYPE";;

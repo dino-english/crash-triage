@@ -45,5 +45,12 @@ h_assert_eq "diff" "$r" "④ 表结构变了（少一列）、id 与行数不变
 h_assert_eq "$(fp "$NF_LOCAL")" "$(fp "$NF_ONLINE_SAME")" "⑤ NON_FATAL 同一内容往返 → 相同"
 [ "$(fp "$NF_LOCAL")" != "$(fp "$NF_ONLINE_OLD")" ] && r=diff || r=same
 h_assert_eq "diff" "$r" "⑥ NON_FATAL 只改处置状态 → 必须不同"
-h_assert_eq "0:::" "$(fp "")" "⑦ 空输入不报错（取回失败时 _cur 为空，调用方另有判空）"
+LINK_OLD="$(printf '%s' "$LOCAL" | sed 's#https://x/issues/85c581edcdb39b941df627e7b1324a71#https://t.larksuite.com/docx/QQ2odW7W4ods#')"
+[ "$(fp "$LOCAL")" != "$(fp "$LINK_OLD")" ] && r=diff || r=same
+h_assert_eq "diff" "$r" "⑧ 只有链接从 Firebase 换成堆栈页 → 必须不同（⛔ 判同则台账永远停在旧链接）"
+NOTE1="${LINK_OLD/teardown |/teardown · 📝 3 条 note，最新 12-21：甲 |}"; NOTE2="${NOTE1/3 条 note，最新 12-21/4 条 note，最新 12-22}"
+[ "$(fp "$NOTE1")" != "$(fp "$NOTE2")" ] && r=diff || r=same
+h_assert_eq "diff" "$r" "⑨ 只有 note 摘要变了 → 必须不同"
+h_assert_eq "$(fp "$NOTE1")" "$(fp "${NOTE1/SsmlBuilder.<clinit>/SsmlBuilder.}")" "⑩ 带链接与 note 的同一内容往返 → 相同"
+h_assert_eq "0::::" "$(fp "")" "⑦ 空输入不报错（取回失败时 _cur 为空，调用方另有判空）"
 h_summary

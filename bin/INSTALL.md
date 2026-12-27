@@ -160,7 +160,8 @@ bash bin/setup.sh                        # 两个路径都不用设，setup 自�
 | `DOC_INDEX_ID` | 否 | 索引页文档 **URL**（或 token）。设了就每天原地覆盖、URL 固定；不设则每天新建一份 |
 | `CRASH_REPORT_DOC_URL_BASE` | 否 | 索引页传裸 token 时用它拼回 URL；直接传完整 URL 则不需要 |
 | `CRASH_REPORT_FOLDER` | 否 | 云文档父文件夹名，默认 `Dino 崩溃 & 性能日/周报` |
-| `CRASH_REPORT_FOLDER_DAILY` / `_WEEKLY` | 否 | 子文件夹名，默认 `L1 日报` / `L2 周报` |
+| `CRASH_REPORT_FOLDER_DAILY` / `_WEEKLY` / `_ISSUE` | 否 | 子文件夹名，默认 `L1 日报` / `L2 周报` / `Issue 堆栈` |
+| `CRASH_REPORT_ISSUE_NOTE_WRITE` | 否 | `1` = 把堆栈页评论里的「写入note：…」写进 Crashlytics。默认关。写在 `$STATE/local.env` |
 
 **文档组织**（`deliver.sh` 自动建目录，按名字幂等复用）：
 
@@ -168,6 +169,7 @@ bash bin/setup.sh                        # 两个路径都不用设，setup 自�
 Dino 崩溃 & 性能日/周报          ← 父文件夹
   ├─ L1 日报/                    ← 日报文档（每天新建一份，全部收在这里）
   ├─ L2 周报/                    ← 周报文档（每周新建一份）
+  ├─ Issue 堆栈/                 ← 每个 issue 一份堆栈页，日报、周报、台账的 issue 链接指到这里
   ├─ Dino 崩溃跟踪 · 索引         ← 设了 DOC_INDEX_ID 则原地覆盖，URL 固定
   └─ 崩溃专项台账 LEDGER（镜像）  ← 设了 DOC_LEDGER_ID 则原地覆盖，URL 固定
 ```
@@ -245,6 +247,8 @@ hermes cron create '30 8 * * *' --name crash-daily  --no-agent --script crash-da
 hermes cron create '30 5 * * 1' --name crash-weekly --no-agent --script crash-weekly.sh
 # L0 每小时诊断告警（⚠️ 需维护者同意后再注册；先在 $STATE/local.env 写好 CRASH_REPORT_DIAG_ALERT_CHAT_ID 和 CRASH_REPORT_POSTHOG_API_KEY（普通赋值、600），缺 key 会每小时失败）
 hermes cron create '5 * * * *'  --name diag-hourly  --no-agent --script diag-hourly.sh
+# 堆栈页评论写回 Crashlytics（⚠️ 需维护者同意后再注册；开关是 local.env 的 CRASH_REPORT_ISSUE_NOTE_WRITE=1）
+hermes cron create '20 9-21 * * *' --name issue-comments --no-agent --script issue-comments.sh
 ```
 
 ⚠️ L0 首次运行本地没有基线，会自动从 PostHog 回填前 7 天（不计费，⛔ 不当作基线 0）；L1 / L2 的技术诊断日聚合首次启用前跑 `bash bin/diag-backfill.sh <天数>`（12-20 起只补 PostHog，不计费）。
@@ -255,7 +259,7 @@ hermes cron create '5 * * * *'  --name diag-hourly  --no-agent --script diag-hou
 
 ```bash
 hermes cron list | grep -A3 crash
-# 期望三个 job（crash-daily / crash-weekly / diag-hourly），enabled=True，next_run_at 是下一个预定时刻
+# 期望四个 job（crash-daily / crash-weekly / diag-hourly / issue-comments），enabled=True，next_run_at 是下一个预定时刻
 ```
 
 **确认真的跑得起来**（推荐在首次部署时做一次）：把调度临时改到几分钟后，等 ticker 自行触发，再改回来——这是唯一能验证「调度器 → wrapper → 主脚本 → 投递」整条链路的方式。
@@ -319,7 +323,7 @@ cat "${XDG_STATE_HOME:-$HOME/.local/state}/crash-triage/health-daily.json" # L1
 
 **排查「报告没出现」**：
 
-1. `hermes cron list` 看三个 job（crash-daily / crash-weekly / diag-hourly）的 enabled / next_run_at；`sqlite3 ~/.hermes/cron/executions.db "SELECT job_id,status,claimed_at,error FROM executions ORDER BY claimed_at DESC LIMIT 5;"` 看实际执行结果
+1. `hermes cron list` 看四个 job（crash-daily / crash-weekly / diag-hourly / issue-comments）的 enabled / next_run_at；`sqlite3 ~/.hermes/cron/executions.db "SELECT job_id,status,claimed_at,error FROM executions ORDER BY claimed_at DESC LIMIT 5;"` 看实际执行结果
 2. 看 `logs/` 最新一份日志
 3. 最常见原因按概率排序：① PATH 问题（换过 node/brew 位置后没重跑 `setup.sh`）② gcloud/firebase 凭证失效 ③ BigQuery 当日数据未同步
 
@@ -502,5 +506,6 @@ Dino 崩溃 & 性能日/周报   ExuPfsz3Rl1x7kdIQRojxeFVpue
 |---|---|---|
 | `$STATE/docs.json` | 文档台账（决定覆盖还是新建） | `<profile>\|index` · `<profile>\|ledger` · `<profile>\|daily-<日期>` |
 | `$STATE/folders.json` | 目录 token 缓存 | `<profile>\|<父token或root>/<目录名>` |
+| `$STATE/issue-pages.json` | 堆栈页台账（丢了会重建一套页） | `<平台>\|<32 位 issue id>` |
 
 两者都按 profile 隔离：换 app 后复用旧 token 会得到「无权限」，比「找不到」更难排查。

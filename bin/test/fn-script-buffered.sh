@@ -17,7 +17,7 @@ ROOT="${CRASH_REPORT_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 # 跑批（L0 / L1 / L2）过程中会被执行的 bash 脚本，以及会长时间手动跑的 diag-backfill.sh
 WRAPPED=(
   bin/crash-daily.sh bin/crash-weekly.sh bin/diag-hourly.sh
-  bin/deliver.sh bin/alert.sh
+  bin/deliver.sh bin/alert.sh bin/issue-pages.sh
   bin/fetch-snapshot.sh bin/fetch-snapshot-bq.sh
   bin/fix-release-status.sh bin/scan-fix-commits.sh bin/render-ledger.sh
   bin/diag-backfill.sh

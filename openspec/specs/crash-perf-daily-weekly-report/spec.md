@@ -412,7 +412,7 @@ L2 周报投递的文档 MUST 同时包含数据层段落与（若本轮产出�
 
 ### Requirement: issue 级条目提供外部下钻入口
 
-以单条 issue 为单位呈现的内容 MUST 提供指向该 issue 数据源控制台的直达入口。
+以单条 issue 为单位呈现的内容 MUST 提供该 issue 的直达入口：堆栈页（见 `crash-issue-stack-pages`），页面没建成时为数据源控制台。
 
 卡片侧的可行性 MUST 按**载体**判定，⛔ MUST NOT 一刀切禁止——2026-09-01 实发实测：markdown 块里的链接可点且不改变宽度；表格组件单元格不支持链接。2026-10-11 实发实测：markdown 块中的**表格语法**内链接可点。
 
@@ -432,7 +432,7 @@ L2 周报投递的文档 MUST 同时包含数据层段落与（若本轮产出�
 #### Scenario: 卡片中的紧急条目
 
 - **WHEN** issue 条目以 🚨 色底块呈现
-- **THEN** MUST 附「控制台」按钮直达该 issue
+- **THEN** MUST 附「堆栈」按钮直达该 issue
 
 #### Scenario: 卡片的表格单元格中的 issue 条目
 

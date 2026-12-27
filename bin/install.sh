@@ -130,6 +130,28 @@ exec bash "$ROOT/bin/diag-hourly.sh" >/dev/null 2>&1 < /dev/null
 WRAP
 chmod +x "$w"
 ok "wrapper $w"
+# issue 堆栈页的评论写回（change add-issue-stack-pages）。⚠️ 要和日报用同一个飞书应用：
+# 堆栈页归建它的那个应用所有，换了应用就读不到评论、改不了页面。
+w="$HERMES_SCRIPTS/issue-comments.sh"
+cat > "$w" <<WRAP
+#!/usr/bin/env bash
+# 由 crash-triage 的 install.sh 生成，勿手改；改配置请重跑 install.sh / update.sh。
+# stdout 保持为空：hermes --no-agent 会把 stdout 原样投递。
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+export CRASH_REPORT_ROOT="$ROOT"
+export CRASH_REPORT_STATE_DIR="$STATE"
+export CRASH_REPORT_CHAT_ID="$CHAT_ID"
+export CRASH_REPORT_LARK_PROFILE="$PROFILE"
+{ date '+%F %T'; bash "$ROOT/bin/issue-pages.sh" comments; } >> "$STATE/logs/issue-comments.log" 2>&1 < /dev/null
+WRAP
+chmod +x "$w"
+ok "wrapper $w"
+if hermes cron list 2>/dev/null | grep -q 'issue-comments'; then
+  ok "issue-comments cron 已存在"
+else
+  todo "评论写回 Crashlytics（需维护者同意后再注册；先在 \$STATE/local.env 写 export CRASH_REPORT_ISSUE_NOTE_WRITE=1，不写就只空跑）："
+  echo "     hermes cron create '20 9-21 * * *' --name issue-comments --no-agent --script issue-comments.sh"
+fi
 if hermes cron list 2>/dev/null | grep -q 'diag-hourly'; then
   ok "diag-hourly cron 已存在"
 else

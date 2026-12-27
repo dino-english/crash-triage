@@ -44,6 +44,7 @@ BigQuery（Firebase 导出）        PostHog Logs（app_diagnostic 埋点）    
 |---|---|
 | `bin/crash-daily.sh` `bin/crash-weekly.sh` `bin/diag-hourly.sh` | 三条链路的入口（编排：取数 → 判定 → 渲染 → 投递） |
 | `bin/deliver.sh` | 投递：建文档、发卡片、更新索引页和台账（幂等，可重跑） |
+| `bin/issue-pages.sh` | 每个 issue 的飞书堆栈页：没有 Firebase 权限也能看堆栈和处理记录。由 `deliver.sh` 调用；评论写回是单独的定时任务 |
 | `bin/fetch-*.sh` `bin/fetch-*.py` `bin/scan-fix-commits.sh` 等 | 被入口脚本调用的子步骤，各自是独立进程 |
 | `bin/sql/` | 所有 BigQuery 查询，占位符约定见 `bin/sql/README.md` |
 | `bin/lib/core/` | 纯函数（格式化、阈值判定、版本挑选），不取数、不投递 |

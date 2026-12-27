@@ -362,7 +362,7 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 
 **2026-10-11 实发验证的其余组件**（change `crash-report-attention-tiers`）：
 - `column_set` 支持 `background_style` 色底（`red-50` / `orange-50` / `grey-50`，主题自适应枚举）——🚨 条目用它做色底块。
-- `button`（`behaviors:[{type:"open_url"}]`）可用——🚨 条目的「控制台」直达。
+- `button`（`behaviors:[{type:"open_url"}]`）可用——🚨 条目的「堆栈」直达。
 - `collapsible_panel` 可用；⛔ **`{tag:"table"}` 不能放进折叠面板**（飞书拒发 `ErrCode 200621 ... not supported tag: table`）。
 - **markdown 块里的表格语法**（`| a | b |\n|---|---|`）渲染为表格、**链接可点**、可进折叠面板——面板内要「对齐成列 + 能点 id」就用它。
   ⚠️ `im +messages-mget` 读回时 markdown 表格里的链接被压平成文本——读回看不到 ≠ 点不了，可点性只能在客户端点。
@@ -416,7 +416,9 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
   能区分，于是同一轮跑批可以自相矛盾（2026-08-31 实测：`2a800b33` 台账标🆕新增、日报标长期）。
   现改为复用台账那份 `issue-seen.json`，⛔ **不新建第三份基准**。
   ⛔ **读取必须在基准提升之前**——提升后每条的 `last` 都是今天，判定恒为「长期」。
-- **三份产物的 issue 条目一律带 8 位短 id，且 id 本身即控制台直达链接**（同 change）。
+- **三份产物的 issue 条目一律带 8 位短 id，且 id 本身即直达链接**（同 change）。
+  产物生成时写的是 Firebase 控制台链接；**`deliver.sh` 发布前统一换成飞书堆栈页**（change `add-issue-stack-pages`，见下面「issue 堆栈页」），没建成页的保留控制台链接。
+  ⚠️ 所以 `NO_DELIVER` / DRY RUN 看到的仍是控制台链接，不是漏换。
   标题不是稳定标识：同一条崩溃在责任帧命名与人工描述之间不可互推，2026-09-01 的一次人工比对
   因此把同一条 issue 判成了两条。⚠️ 链接**按载体给**（change `crash-card-issue-links` 实测订正）：卡片的 markdown 块（段一在此）**可点且不改宽度**，⛔ 表格单元格不渲染链接、写进去只会显示字面 markdown 并撑宽。⛔ 原先「只进文档不进聊天侧」是把**裸 URL** 与 **markdown 链接**混为一谈。
   ⚠️ `CHANGES_MD` 有**三个**消费点（群消息 / 卡片 / 周报文档），改的时候数清楚（实施当天就因只数了两个而改错）。
@@ -658,6 +660,18 @@ fixmap 里存的值仍是「修了仍在」——`fix_release_verdict`、L1 告�
   ⛔ **不给补查的 id 建事实层文件**：`.source` 由创建者写死、`assert-fact-cache.sh`
   的断言建立在「记录由 L2 抓取路径创建」之上，桩记录会污染两者。
 - ⚠️ **非致命表不给开关列**：NON_FATAL 不进事实层，全列取不到，加了就是一列「？未取到」。
+
+## issue 堆栈页（change `add-issue-stack-pages`，2026-12-27）
+
+没有 Firebase 权限的同事看堆栈和处理记录用。每个 issue 一份飞书文档，收在父目录的「Issue 堆栈」。代码：`bin/issue-pages.sh`（入口、取数）、`bin/issue-pages.py`（渲染、更新、写回）。
+
+- **取哪个事件**：BigQuery 导出表里该 issue 有堆栈的事件优先，然后版本最高、时间最近，只取一个。`errors → exceptions → threads` 依次取第一个有帧的：iOS 非致命只有 `errors`，原生崩溃要看 crashed / blamed 线程。
+- **影响范围**的次数、台数固定是近 7 天、**全部版本**，⛔ 不和日报（只算最新 2 个版本）对数。取数的回看窗口另算：新建时一年，之后只看 8 天有没有新事件。
+- **不写**用户 ID、设备 ID、操作轨迹、note 作者；邮箱遮成 `<邮箱>`。
+- **note** 走 Crashlytics REST 接口现取，不在导出表里。取不到写「这次没取到」，⛔ 不写成「没有 note」。
+- **更新**：信息、note、堆栈三段各自比对，变了才换那一段；堆栈只在出现更高版本时换。⛔ 不整份覆盖（F84）。
+- **写回**：评论以 `写入note：` 开头、符合现有 note 格式、开关打开，三条都满足才写；带 @同事 的退回；只新增，改和删用团队插件 `dino-crashlytics-note`。⛔ 接口回了成功就算写过，读回对不上只告警，不写第二遍（否则每小时多一条）。
+- **不拖住投递**：发卡片之前的每个外部调用都有上限（lark-cli 180 秒、gcloud 30 秒、取 note 共 60 秒、等锁 60 秒），超了就保留 Firebase 链接并在卡片注明。
 
 ## 从 CLAUDE.md 下沉的口径（2026-09-04）
 

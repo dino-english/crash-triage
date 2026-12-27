@@ -30,6 +30,14 @@ STATE="${CRASH_REPORT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/crash-tri
 | `crash-daily` | `72f0850e6688` | `30 8 * * *` | `~/.hermes/scripts/crash-daily.sh` |
 | `crash-weekly` | `6d834f1f6da5` | `30 5 * * 1` | `~/.hermes/scripts/crash-weekly.sh` |
 | `diag-hourly`（L0） | `01c4ed7d509e`（2026-11-26 注册） | `5 * * * *` | `~/.hermes/scripts/diag-hourly.sh` |
+| `issue-comments` | 未注册，上线时补 | `20 9-21 * * *` | `~/.hermes/scripts/issue-comments.sh` |
+
+**堆栈页评论写回**（change `add-issue-stack-pages`）：
+- 注册：`hermes cron create '20 9-21 * * *' --name issue-comments --no-agent --script issue-comments.sh`；包装脚本由 `install.sh` 生成，必须带 `HERMES_HOME`（堆栈页是那个应用建的，换应用读不到评论）。2026-12-27 核过：网关的 LaunchAgent 自带 `HERMES_HOME`，日报卡片的发送者就是那个应用（`cli_aaf7d7fc…`），两边一致。
+- 开关：`$STATE/local.env` 的 `CRASH_REPORT_ISSUE_NOTE_WRITE=1`。不设就什么都不处理（不读评论、不写 Crashlytics），页面上也不出现写回说明。
+- 写 note 用日报机 gcloud 当前登录的账号现取令牌，换账号后作者跟着变；没有写权限时不回复同事，记进日志、下个小时再试。
+- 日志 `$STATE/logs/issue-comments.log`；连续 3 次没处理完就告警，之后每 13 次（约一天）再提醒一次（计数 `$STATE/.issue-comments-fails`，成功即删）。
+- 回退：`hermes cron pause <job id>` 停写回；堆栈页本身随 `deliver.sh` 走，不受影响。
 
 **L0 每小时诊断告警**（change `crash-tech-diagnostics`）：
 - 注册：`hermes cron create '5 * * * *' --name diag-hourly --no-agent --script diag-hourly.sh`；包装脚本由 `install.sh` 生成（⚠️ `update.sh` 不生成，只在缺失时提示）。整点后 5 分钟跑，判定上一个完整 MYT 小时，并复判再往前一小时（晚到事件，复判时才达到阈值的签名发「复判补报」卡；`hits.jsonl` / `evals.jsonl` 的复判行带 `recheck:true`，`health-diag.json` 的 `recheck_sent` 是补报数）。
@@ -130,6 +138,7 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 | `perf-history.jsonl` | L2 性能周维度趋势，滚动 **12 周**（`PERF_HISTORY_KEEP`，约一季度）；WoW 对比的基准 |
 | `docs.json` | 文档台账：决定覆盖还是新建。带日期后缀的键保留 90 天（`DOC_KEEP_DAYS`），`index` / `ledger` 无日期后缀、永不清理 |
 | `folders.json` | 目录 token 缓存，按 profile 隔离 |
+| `issue-pages.json` | 堆栈页台账：`<平台>\|<32位id>` → 页面链接、各段指纹、已处理的评论。丢了会重建一套页，旧页还能打开但不再更新。自测投私聊时用另一份 `issue-pages-test.json` |
 | `report-index.jsonl` | 历次日报/周报的飞书文档 URL，索引页据此渲染归档表；**不可再生**（飞书端无法枚举本 bot 文档），2026-08-20 从仓库移入 |
 | `last-snapshot.json` | L2 变化检测基准；**首跑无基准时只建基线不报新增**（否则刷一屏「新增」）。⚠️ **提升在 `NO_DELIVER` 闸门之前**（`crash-weekly.sh` 的 `cp "$SNAP_NEW" "$SNAP_LAST"`），所以「跑两次对比产物」这个验收方法在 L2 上不成立——第二次会看到零变化。测试前先备份它 |
 | `health-daily.json` / `health.json` / `health-diag.json` | L1 / L2 / L0 的健康状态 |
@@ -235,7 +244,7 @@ bash bin/check-scripts.sh
 FACT_CACHE_BASELINE=<跑批前的 issues 快照目录> bash bin/test/assert-fact-cache.sh
 
 # 运维
-hermes cron list                                # 三个 job（crash-daily / crash-weekly / diag-hourly）的调度 / 上次状态
+hermes cron list                                # 四个 job（crash-daily / crash-weekly / diag-hourly / issue-comments）的调度 / 上次状态
 hermes cron edit 72f0850e6688 --schedule '0 7 * * *'   # 改时间（这是 crash-daily；job id 见 list 与上方调度表）
 hermes cron pause <job_id>                      # 停掉
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/crash-triage"

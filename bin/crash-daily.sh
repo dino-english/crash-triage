@@ -2428,7 +2428,7 @@ CARD_JSON="$(jq -n \
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
-  def btn($u): {tag:"button", text:{tag:"plain_text", content:"控制台"}, type:"default", size:"small",
+  def btn($u): {tag:"button", text:{tag:"plain_text", content:"堆栈"}, type:"default", size:"small",
                 behaviors:[{type:"open_url", default_url:$u}]};
   def block($bg; $md; $u):
     {tag:"column_set", flex_mode:"none", background_style:$bg, horizontal_spacing:"8px", margin:"4px 0px 4px 0px",
