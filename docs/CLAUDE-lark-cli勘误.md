@@ -46,5 +46,6 @@
 - **`--content @绝对路径` 被拒**（"must be a relative path within the current directory"）：改用 stdin（`cat f | lark-cli ... --content -`）或先 `cd` 到文件目录用 `@./file`。
 - **拆 `deliver.sh` 函数体复用时会覆盖同名变量**：`head -n <case 行> deliver.sh > /tmp/f.sh && . /tmp/f.sh` 这招能单独调 `sync_ledger()` / `publish_doc()`，但它顶部的 `ROOT=` / `STATE=` 会覆盖调用方的赋值（2026-08-20 实测 `$ROOT` 被清空，`md2docx.py` 路径变成 `//bin/...`）。source 之后再赋值，或直接写绝对路径。
 - **`drive permission.public patch` 是高风险写，不带 `--yes` 不执行**（2026-12-27 实测）：只返回要求确认，权限没改。改完用 `drive permission.public get` 读回。
+- ⛔ **文件夹的「链接分享」接口改不了，只能在飞书界面点**（2026-12-27 实测，12-24、12-26 在别的仓也撞过）：`PATCH /drive/v2/permissions/<token>/public` 带 `type=folder` 返回 `99992402`，官方文档新旧两版的 `type` 都没有 `folder`（<https://open.feishu.cn/document/server-docs/docs/permission/permission-public/patch-2>）；读可以，用 `drive +permission-get-setting --type folder`。界面点法：打开文件夹 → 分享 → 链接分享 → 组织内可阅读。文件夹里的文档可以逐份用 `drive permission.public patch` 改。
 - **评论不改变文档的 `latest_modify_time`**（2026-12-27 实测）：不能拿修改时间筛「有新评论的文档」，要逐份读评论。
 - **`drive +add-comment --doc` 传裸 token 要另带 `--type`**（2026-12-27 实测），传完整 URL 就不用。
