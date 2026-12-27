@@ -207,4 +207,5 @@ lark-cli --profile crash-triage im +messages-send \
 - **F29 类**：文案与实况自相矛盾（原因写"显式跳过"、建议写"等额度恢复"）。两行各自都对，错的是组合。⛔ **没有工具能抓**，只有人读产物。
 - **F18 类**：模型路径产物的非确定性——冻结缓存冻得住 bq，冻不住模型。
 - **跨轮潜伏**：`WOW_CUT` 那种"首轮不进分支、第二轮才炸"。静态检查能抓这一个，但同类未必都能。
+- **自检和跑批用的不是同一个 python3**（2026-12-27 发现）：日报机 `path.env` 把 `/usr/bin` 排在 Homebrew 前面，跑批用 3.9；`update.sh` 里的自检跟着调用者的 PATH，多半是 Homebrew 的新版，用了 3.10+ 语法也会全绿。改了 `bin/**/*.py`，本机加跑一次：`mkdir -p /tmp/py39 && ln -sf /usr/bin/python3 /tmp/py39/python3 && PATH="/tmp/py39:$PATH" bash bin/test/<夹具>.sh`。
 - **HogQL 语义**（2026-11-27，技术诊断 PostHog Logs）：夹具的 curl 桩（`bin/test/fake-posthog-curl.py`）只按查询文本挑回放数据，**不执行 HogQL**。`env=production` 过滤、接口类谓词、`multiIf`、`IN {sigs}` 的语义都没有自动化测试（12-20 起不再有 GA4 SQL 方言要对齐）。改 `bin/sql/*.hogql` 或 `PH_DIAG_API_PRED` 后，必须用只读 key 真查一次，并在本机用生产 STATE 副本整跑对照（归档版 tasks 9.1 / 9.2 / 9.6 的做法）。

@@ -30,14 +30,15 @@ STATE="${CRASH_REPORT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/crash-tri
 | `crash-daily` | `72f0850e6688` | `30 8 * * *` | `~/.hermes/scripts/crash-daily.sh` |
 | `crash-weekly` | `6d834f1f6da5` | `30 5 * * 1` | `~/.hermes/scripts/crash-weekly.sh` |
 | `diag-hourly`（L0） | `01c4ed7d509e`（2026-11-26 注册） | `5 * * * *` | `~/.hermes/scripts/diag-hourly.sh` |
-| `issue-comments` | 未注册，上线时补 | `20 9-21 * * *` | `~/.hermes/scripts/issue-comments.sh` |
+| `issue-comments` | `f72436a6e75d`（2026-12-27 注册） | `20 9-21 * * *` | `~/.hermes/scripts/issue-comments.sh` |
 
 **堆栈页评论写回**（change `add-issue-stack-pages`）：
 - 注册：`hermes cron create '20 9-21 * * *' --name issue-comments --no-agent --script issue-comments.sh`；包装脚本由 `install.sh` 生成，必须带 `HERMES_HOME`（堆栈页是那个应用建的，换应用读不到评论）。2026-12-27 核过：网关的 LaunchAgent 自带 `HERMES_HOME`，日报卡片的发送者就是那个应用（`cli_aaf7d7fc…`），两边一致。
 - 开关：`$STATE/local.env` 的 `CRASH_REPORT_ISSUE_NOTE_WRITE=1`。不设就什么都不处理（不读评论、不写 Crashlytics），页面上也不出现写回说明。
 - 写 note 用日报机 gcloud 当前登录的账号现取令牌，换账号后作者跟着变；没有写权限时不回复同事，记进日志、下个小时再试。
 - 日志 `$STATE/logs/issue-comments.log`；连续 3 次没处理完就告警，之后每 13 次（约一天）再提醒一次（计数 `$STATE/.issue-comments-fails`，成功即删）。
-- 回退：`hermes cron pause <job id>` 停写回；堆栈页本身随 `deliver.sh` 走，不受影响。
+- 2026-12-27 上线：先按台账补建 90 个历史 issue 的页（两轮共 7 分钟，一轮上限 240 秒，超了再跑一次 `link`），台账时间线 174 处旧链接一次换完。手工补建大批页时，分享设置会因时间上限没轮到，跑一次 `refresh` 补上，再看 `issue-pages.json` 里 `shared` 是不是全为 true。
+- 回退：`hermes cron pause f72436a6e75d` 停写回；堆栈页本身随 `deliver.sh` 走，不受影响。
 
 **L0 每小时诊断告警**（change `crash-tech-diagnostics`）：
 - 注册：`hermes cron create '5 * * * *' --name diag-hourly --no-agent --script diag-hourly.sh`；包装脚本由 `install.sh` 生成（⚠️ `update.sh` 不生成，只在缺失时提示）。整点后 5 分钟跑，判定上一个完整 MYT 小时，并复判再往前一小时（晚到事件，复判时才达到阈值的签名发「复判补报」卡；`hits.jsonl` / `evals.jsonl` 的复判行带 `recheck:true`，`health-diag.json` 的 `recheck_sent` 是补报数）。

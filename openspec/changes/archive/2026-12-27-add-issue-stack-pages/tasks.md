@@ -29,6 +29,6 @@
 
 ## 5. 上线（要维护者同意，不挡归档）
 
-- [ ] 5.1 部署到日报机；`local.env` 加 `CRASH_REPORT_ISSUE_NOTE_WRITE=1`；单独生成 `issue-comments.sh` 并注册定时任务
-- [ ] 5.2 飞书台账历史时间线的旧链接一次性替换：日报机上 `issue-pages.sh link <父目录 token> <LEDGER.md 的副本>` 补建历史 issue 的页，再跑本目录 `relink-timeline.py <台账 URL> --apply`（12-27 在台账时间线副本上试过：37 处 8 秒，正文不变）
+- [x] 5.1 部署到日报机；`local.env` 加 `CRASH_REPORT_ISSUE_NOTE_WRITE=1`；单独生成 `issue-comments.sh` 并注册定时任务
+- [x] 5.2 飞书台账历史时间线的旧链接一次性替换：日报机上 `issue-pages.sh link <父目录 token> <LEDGER.md 的副本>` 补建历史 issue 的页，再跑本目录 `relink-timeline.py <台账 URL> --apply`（12-27 在台账时间线副本上试过：37 处 8 秒，正文不变）
 - [ ] 5.3 第一条真实 note 写入后在 Crashlytics 核对
