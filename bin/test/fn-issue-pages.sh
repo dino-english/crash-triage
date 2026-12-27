@@ -104,6 +104,7 @@ cp "$T/keep" "$f"; run refresh; h_assert_eq 0 "$RC" "恢复后更新成功"
 jq --arg a "$A" 'del(.[$a])' "$T/notes.json" > "$T/n" && cp "$T/n" "$T/notes.json"; row android "$B" 1000 2.3.0 2003000 | jq -s . > "$T/and.json"
 run refresh; : > "$T/notes.json.log"; run refresh
 h_assert_eq "true 0" "$(jq --arg k "android|$A" '.[$k].gone' "$T/state/issue-pages.json") $(grep -c "$A" "$T/notes.json.log" || true)" "Crashlytics 已删的 issue 记下来，没有新事件就不再查"
+h_assert_eq "false" "$(jq --arg k "android|$B" '.[$k].gone' "$T/state/issue-pages.json")" "没有 note 的 issue 不当成已删"
 touch "$T/bq-fail"; run refresh; h_assert_eq "1 0" "$RC $(grep -c . "$FAKE_LARK/log" || true)" "查询失败 → 不拿空数据去更新"; rm "$T/bq-fail"
 cp "$T/state/issue-pages.json" "$T/st"; echo '{坏' > "$T/state/issue-pages.json"; files; run link FOLDER "$P/card.json"
 h_assert_eq "1 0" "$RC $(grep -c '+create' "$FAKE_LARK/log" || true)" "状态文件坏了 → 报错，不当成空去重建所有页"
@@ -118,7 +119,7 @@ cp "$T/st" "$T/state/issue-pages.json"
 
 echo "── ⑥ 评论写回 Crashlytics ──"
 tok="$(jq -r --arg k "ios|$I" '.[$k].token' "$T/state/issue-pages.json")"
-cm() { jq -cn --arg id "$1" --arg t "$2" --argjson at "$3" '{comment_id:("c"+$id), reply_list:{replies:[{reply_id:$id, update_time:$at, content:{elements:[{type:"text_run", text_run:{text:$t}}]}}]}}'; }
+cm() { jq -cn --arg id "$1" --arg t "$2" --argjson at "$3" --arg u "${4:-}" '{comment_id:("c"+$id), reply_list:{replies:[{reply_id:$id, update_time:$at, user_id:$u, content:{elements:[{type:"text_run", text_run:{text:$t}}]}}]}}'; }
 { cm 1 "写入note：2.5.0 修复：好的" 1; cm 2 "写入 note: 已修好" 1; cm 3 "聊两句 写入note：2.5.0 修复：不算" 1; cm 4 "写入note：2.4.0 观察（非根因修复）：旧的" 1; } | jq -s . > "$FAKE_LARK/comments/$tok.json"
 posts() { grep -c POST "$T/notes.json.log" || true; }
 : > "$T/notes.json.log"; run comments
@@ -154,6 +155,16 @@ h_assert_eq "ios|$I android|$B" "$(jq -r --arg a "ios|$I" --arg b "android|$B" '
 cm 13 x 1 | jq -c '.reply_list.replies[0]|=(del(.reply_id)|.content.elements[0].text_run.text="写入note：x")' | jq -s . > "$FAKE_LARK/comments/$tok.json"
 cm 14 "写入note：2.5.0 修复：另一页的" 1 | jq -s . > "$FAKE_LARK/comments/$tokb.json"; run comments
 h_assert_eq "1 1" "$RC $(grep POST "$T/notes.json.log" | grep -c '另一页的')" "一页的数据异常，不挡后面的页"
+# 署名：Crashlytics 上作者都是同一个账号，靠末尾的名字看是谁写的
+{ cm 15 "写入note：2.5.0 修复：有名字（别人 写）" 1 ou_1; cm 16 "写入note：2.5.0 修复：没名字" 1 ou_9; cm 17 "写入note：2.5.0 修复：有名字" 1 ou_9; } | jq -s . > "$FAKE_LARK/comments/$tok.json"
+: > "$T/notes.json.log"; CRASH_REPORT_CHAT_ID=oc_x run comments
+h_assert_eq "2 1" "$(posts) $(grep -c 'chat-members-list --chat-id oc_x' "$FAKE_LARK/log")" "只差署名的算同一条，不重复写；群成员一次跑只查一遍"
+h_assert_contains "$(cat "$T/notes.json.log")" '修复：有名字（王 小明iOS 写）"' "末尾是评论人在群里的名字，自己写的署名去掉"
+h_assert_contains "$(cat "$T/notes.json.log")" '修复：没名字（飞书评论 写）"' "查不到名字也写明来自飞书评论"
+toka="$(jq -r --arg k "android|$A" '.[$k].token' "$T/state/issue-pages.json")"
+cm 18 "写入note：2.5.0 修复：写给已删的" 1 | jq -s . > "$FAKE_LARK/comments/$toka.json"; : > "$T/notes.json.log"; run comments
+h_assert_eq "0 0" "$RC $(posts)" "Crashlytics 已删的 issue → 不写"
+h_assert_contains "$(grep 'comment-id c18 ' "$FAKE_LARK/log")" "已经没有这个 issue" "……并回复原因"
 h_assert_eq "" "$(find "$ROOT/bin" -name __pycache__)" "不在 bin/ 下留 __pycache__（update.sh 会因此拒绝更新）"
 
 echo "── ⑦ deliver.sh 的接法 ──"

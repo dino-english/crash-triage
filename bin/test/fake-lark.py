@@ -31,5 +31,6 @@ if cmd.startswith("docs +update"):
     f.write_text(s[:i] + number(c) + s[j:]); out({"result": "success"})
 if cmd.startswith("drive +list-comments"):
     f = D / "comments" / f"{tok(opt('--url'))}.json"; out({"items": json.loads(f.read_text()) if f.exists() else [], "has_more": False})
+if cmd.startswith("im +chat-members-list"): out({"users": [{"member_id": "ou_1", "name": "王 小明（iOS）"}], "bots": []})
 if cmd.startswith("drive +list-replies"): out({"items": json.loads((D / "comments" / f"{opt('--comment-id')}.replies.json").read_text()), "has_more": False})
 out({})

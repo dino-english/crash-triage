@@ -25,6 +25,7 @@ fi
 # shellcheck disable=SC1091
 [ -f "$STATE/local.env" ] && . "$STATE/local.env"
 export PATH CRASH_REPORT_STATE_DIR="$STATE" CRASH_REPORT_ISSUE_NOTE_WRITE="${CRASH_REPORT_ISSUE_NOTE_WRITE:-0}"
+export CRASH_REPORT_CHAT_ID="${CRASH_REPORT_CHAT_ID:-}"   # 查评论人在日报群里的名字，用来署名
 # 与 deliver.sh 的 LARK_PROFILE 同一规则：hermes 上下文里没有命名 profile
 ISSUE_PAGES_LARK_PROFILE="${CRASH_REPORT_LARK_PROFILE:-crash-triage}"
 [ -n "${HERMES_HOME:-}${OPENCLAW_HOME:-}" ] && ISSUE_PAGES_LARK_PROFILE=""

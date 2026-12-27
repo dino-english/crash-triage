@@ -4,7 +4,7 @@
 
 日报、周报、台账里出现的每个 issue SHALL 有一份飞书堆栈页，内容依次为：基本信息、处理记录（Crashlytics note）、最新版本的堆栈、Firebase 链接。
 
-页面 MUST NOT 含用户标识（用户 ID、设备 ID、安装 ID）、操作轨迹和 note 作者；正文里的邮箱 MUST 遮蔽。
+页面 MUST NOT 含用户标识（用户 ID、设备 ID、安装 ID）、操作轨迹和 note 的作者账号；正文里的邮箱 MUST 遮蔽。
 页面 MUST 组织内可看、可评论，MUST NOT 允许组织外访问。
 
 #### Scenario: 没有 Firebase 权限的同事点开 issue
@@ -55,7 +55,12 @@
 
 ### Requirement: 评论只在明确指定时写回 Crashlytics
 
-系统 SHALL 只把以「写入note：」开头且符合现有 note 格式的评论写进 Crashlytics。写回 MUST 只新增，MUST NOT 修改或删除已有 note。开关没有打开时 MUST NOT 写。
+系统 SHALL 只把以「写入note：」开头且符合现有 note 格式的评论写进 Crashlytics。写回 MUST 只新增，MUST NOT 修改或删除已有 note。开关没有打开时 MUST NOT 写。写入的 note MUST 在末尾署名「（<评论人在日报群的名字> 写）」，查不到名字时写「（飞书评论 写）」；和已有 note 只差署名的算重复，MUST NOT 再写。
+
+#### Scenario: issue 已被 Firebase 删除
+
+- **WHEN** 评论所在页面的 issue 在 Crashlytics 上已经不存在
+- **THEN** MUST NOT 写入，并回复原因；是否存在 MUST 查 issue 本身，note 接口对不存在的 issue 也回成功
 
 #### Scenario: 普通讨论
 

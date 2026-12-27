@@ -13,7 +13,7 @@
 
 ⛔ 页面**不得整份 overwrite**：2026-12-27 实测，overwrite 会让评论失去位置（content_deleted=true），
    只换某一段则评论留在原处。所以更新一律 block_replace，且⛔ 永不替换「✍️ 要写记录」那一行——评论挂在它上面。
-⛔ 页面不放用户 / 设备标识，不写 note 作者姓名。
+⛔ 页面不放用户 / 设备标识，不写 note 的作者账号（正文末尾的署名照原样）。
 ⛔ Firebase 登录用 gcloud 现取的 access token，只放在请求头里，不落盘、不打印。
 
 状态文件 $STATE/issue-pages.json：键 `<平台>|<32位id>`。⛔ 丢了就会给每个 issue 另建一份，旧页上的评论跟着失联。
@@ -46,9 +46,11 @@ WRAP = re.compile(r"^(FIRCLS|FIRCrashlytics|FirebaseNonFatalReporter|NonFatalRep
 MAX_FRAMES = 200
 H_LOG, H_STACK, H_MORE = "处理记录", "先看这几行", "要继续查"
 HINT = "✍️ 要写记录：选中这一行，点评论。不需要 Firebase 权限，可以 @ 同事。"
-# note 格式（维护者 10-15、10-27 定）。同一条规则的说明在团队插件 dino-crashlytics-note，改一处要改两处。
+# note 格式（维护者 10-15、10-27 定）。同一条规则在团队插件 dino-crashlytics-note 和 hermes-ops 的 crashlytics MCP 里各有一份，改要一起改。
 NOTE_OK = re.compile(r"^\d+\.\d+\.\d+ (修复|归因改进（非根因修复）|观察（非根因修复）)：(?=\S)")
 NOTE_CMD = re.compile(r"^\s*写入\s*note\s*[:：]\s*(.*)$", re.I | re.S)
+# 末尾的署名：（a 写）、（b 改）、（a 写，b 改）。插件和对外的 crashlytics MCP 用同一套
+NOTE_SIGN = re.compile(r"\s*（(?:[^（），]{1,40} 写，)?[^（），]{1,40} [写改]）$")
 NOTE_EXAMPLE = "写入note：2.5.0 修复：登录页返回时不再重复释放，已合入 dev-2.5.0。保持 OPEN，发版后验证。"
 
 E = lambda s: html.escape(str(s), quote=True)
@@ -108,7 +110,7 @@ def sec_info(r):
             + "".join(f"<tr><td><p><b>{E(k)}</b></p></td><td><p>{E(v)}</p></td></tr>" for k, v in kv) + "</tbody></table>")
 
 def sec_notes(notes, gone=False):
-    how = (f"要同步到 Crashlytics：评论写成「{NOTE_EXAMPLE}」这样的一段，每小时处理一次，结果回复在评论下面。" if NOTE_WRITE else "")
+    how = (f"要同步到 Crashlytics：评论写成「{NOTE_EXAMPLE}」这样的一段，每小时处理一次，末尾自动署上你的名字，结果回复在评论下面。" if NOTE_WRITE else "")
     if gone and not notes: head = "Crashlytics 上已经没有这个 issue（长期没有新事件会被 Firebase 删除），所以没有 note。"
     elif notes is None: head = "Crashlytics 的 note 这次没取到，下次更新时补上。"
     elif not notes: head = "Crashlytics 上还没有 note。"
@@ -212,14 +214,15 @@ def replace(token, parts):
 class NoteError(Exception): pass
 _token = None
 
-def note_call(plat, iid, body=None):
+def note_call(plat, iid, body=None, tail="/notes"):
+    """tail="" 查 issue 本身。404 返回 None。"""
     global _token
     if _token is None:
         try: r = subprocess.run(["gcloud", "auth", "print-access-token"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
         except (OSError, subprocess.TimeoutExpired) as e: raise NoteError(f"取不到 Firebase 登录（gcloud：{type(e).__name__}）") from None
         _token = r.stdout.strip()
         if r.returncode or not _token: _token = None; raise NoteError("取不到 Firebase 登录（gcloud auth print-access-token 失败）")
-    url = f"{NOTES_API}/projects/{PROJECT}/apps/{APPS[plat]}/issues/{iid}/notes" + ("" if body else "?pageSize=100")
+    url = f"{NOTES_API}/projects/{PROJECT}/apps/{APPS[plat]}/issues/{iid}{tail}" + ("?pageSize=100" if tail and not body else "")
     req = urllib.request.Request(url, data=json.dumps({"body": body}).encode() if body else None, method="POST" if body else "GET",
                                  headers={"Authorization": f"Bearer {_token}", "x-goog-user-project": PROJECT, "Content-Type": "application/json"})
     for wait in (0, 5, 20):
@@ -236,10 +239,11 @@ def note_call(plat, iid, body=None):
     raise NoteError(err)
 
 def notes_of(plat, iid):
-    """→ (notes, gone)。notes 按时间从新到旧；404 = Crashlytics 已删掉这个 issue。"""
-    j = note_call(plat, iid)
-    if j is None: return [], True
-    ns = sorted(j.get("notes") or [], key=lambda n: n["createTime"], reverse=True)
+    """→ (notes, gone)。notes 按时间从新到旧；gone = Crashlytics 已删掉这个 issue。
+    ⛔ 不能看 note 接口的 404：issue 不存在时它回 200 空对象（2026-12-27 实测），要另查 issue 本身。"""
+    raw = (note_call(plat, iid) or {}).get("notes")
+    if not raw: return [], note_call(plat, iid, tail="") is None
+    ns = sorted(raw, key=lambda n: n["createTime"], reverse=True)
     day = lambda s: (datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S") + datetime.timedelta(hours=8)).strftime("%Y-%m-%d")
     return [{"date": day(n["createTime"]), "body": clean(n.get("body", "")).strip()} for n in ns], False
 
@@ -410,12 +414,27 @@ def reply(rec, c, said, text):
     else: args = ("+add-reply", "--url", rec["url"], "--comment-id", c["comment_id"])
     lark("drive", *args, "--content", json.dumps([{"type": "text", "text": text}], ensure_ascii=False))
 
-def write_note(plat, iid, body):
+def unsigned(body):
+    while NOTE_SIGN.search(body): body = NOTE_SIGN.sub("", body)
+    return body.strip()
+
+_names = None
+def signed(body, uid):
+    """末尾写明是谁写的：Crashlytics 上的作者都是同一个登录账号。名字从日报群的成员里查（机器人没有通讯录权限）。"""
+    global _names
+    if _names is None:
+        chat = os.environ.get("CRASH_REPORT_CHAT_ID", ""); _names = {}
+        if chat.startswith("oc_"):
+            try: _names = {u["member_id"]: re.sub(r"[（），]", "", clean(u["name"]))[:40] for u in lark("im", "+chat-members-list", "--chat-id", chat, "--page-all").get("users") or []}
+            except LarkError as e: log(f"  ⚠️ 查不到群成员的名字，署名写「飞书评论」：{e}")
+    return f"{body}（{_names.get(uid) or '飞书评论'} 写）"
+
+def write_note(plat, iid, body, uid):
     """→ (回复给同事的话, 最新的 note 或 None, 要告警的问题)。⛔ 接口回了成功就算写过：读回对不上也不写第二遍，否则每小时多一条。"""
-    same = lambda ns: any(n["body"] == clean(body) for n in ns)
+    same = lambda ns: any(unsigned(n["body"]) == clean(body) for n in ns)
     ns, gone = notes_of(plat, iid)
     if not gone and same(ns): return "Crashlytics 上已经有一条一样的 note，没有重复写。", ns, None
-    if gone or note_call(plat, iid, body) is None: return "没有写入：Crashlytics 上已经没有这个 issue（长期没有新事件会被 Firebase 删除）。", None, None
+    if gone or note_call(plat, iid, signed(body, uid)) is None: return "没有写入：Crashlytics 上已经没有这个 issue（长期没有新事件会被 Firebase 删除）。", None, None
     try: ns, why = notes_of(plat, iid)[0], "读回来找不到这条"
     except NoteError as e: ns, why = [], f"没能读回核对（{e}）"
     if same(ns): return "已写入 Crashlytics。", ns, None
@@ -429,14 +448,14 @@ def handle_comments(st, k, items, n, bad):
             said, other = comment_text(rp); m = NOTE_CMD.match(said); rid = rp["reply_id"]; old = done.get(rid)
             # 写成过的不再处理；被退回的，同事改了评论内容才再看一次
             if not m or (old and (old["ok"] or old["at"] == rp["update_time"])): continue
-            body = m[1].strip(); n["seen"] += 1
+            body = unsigned(m[1].strip()); n["seen"] += 1
             why = ("要写成一段，不能换行" if "\n" in body else "note 里不能 @同事，只能写文字和链接" if other else None if NOTE_OK.match(body)
                    else "开头要写成「<三段版本号> <类型>：」，类型只能是：修复、归因改进（非根因修复）、观察（非根因修复）")
             if DRY: log(f"  [dry-run] {iid[:8]} " + (f"退回：{why}" if why else f"会写入：{body}")); continue
             ns = problem = None
             if why: msg = f"没有写入：{why}。例如：{NOTE_EXAMPLE}　改好这条评论，下一个整点会再处理。"; n["rejected"] += 1
             else:
-                try: msg, ns, problem = write_note(plat, iid, body)
+                try: msg, ns, problem = write_note(plat, iid, body, rp.get("user_id"))
                 except NoteError as e: bad.append(f"{iid[:8]} 写 note 失败：{e}"); continue   # 不记账，下次再来
                 n["wrote"] += msg.startswith("已")
             if problem: bad.append(f"{iid[:8]} {problem}")
