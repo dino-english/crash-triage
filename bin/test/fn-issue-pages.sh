@@ -156,10 +156,10 @@ cm 13 x 1 | jq -c '.reply_list.replies[0]|=(del(.reply_id)|.content.elements[0].
 cm 14 "写入note：2.5.0 修复：另一页的" 1 | jq -s . > "$FAKE_LARK/comments/$tokb.json"; run comments
 h_assert_eq "1 1" "$RC $(grep POST "$T/notes.json.log" | grep -c '另一页的')" "一页的数据异常，不挡后面的页"
 # 署名：Crashlytics 上作者都是同一个账号，靠末尾的名字看是谁写的
-{ cm 15 "写入note：2.5.0 修复：有名字（别人 写）" 1 ou_1; cm 16 "写入note：2.5.0 修复：没名字" 1 ou_9; cm 17 "写入note：2.5.0 修复：有名字" 1 ou_9; } | jq -s . > "$FAKE_LARK/comments/$tok.json"
+{ cm 15 "写入note：2.5.0 修复：有名字（等 2.5.1 改）" 1 ou_1; cm 16 "写入note：2.5.0 修复：没名字" 1 ou_9; cm 17 "写入note：2.5.0 修复：有名字" 1 ou_9; } | jq -s . > "$FAKE_LARK/comments/$tok.json"
 : > "$T/notes.json.log"; CRASH_REPORT_CHAT_ID=oc_x run comments
 h_assert_eq "2 1" "$(posts) $(grep -c 'chat-members-list --chat-id oc_x' "$FAKE_LARK/log")" "只差署名的算同一条，不重复写；群成员一次跑只查一遍"
-h_assert_contains "$(cat "$T/notes.json.log")" '修复：有名字（王 小明iOS 写）"' "末尾是评论人在群里的名字，自己写的署名去掉"
+h_assert_contains "$(cat "$T/notes.json.log")" '修复：有名字（等 2.5.1 改）（王 小明iOS 写）"' "末尾是评论人在群里的名字，正文原样保留"
 h_assert_contains "$(cat "$T/notes.json.log")" '修复：没名字（飞书评论 写）"' "查不到名字也写明来自飞书评论"
 toka="$(jq -r --arg k "android|$A" '.[$k].token' "$T/state/issue-pages.json")"
 cm 18 "写入note：2.5.0 修复：写给已删的" 1 | jq -s . > "$FAKE_LARK/comments/$toka.json"; : > "$T/notes.json.log"; run comments

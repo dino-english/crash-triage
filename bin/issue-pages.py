@@ -431,7 +431,7 @@ def signed(body, uid):
 
 def write_note(plat, iid, body, uid):
     """→ (回复给同事的话, 最新的 note 或 None, 要告警的问题)。⛔ 接口回了成功就算写过：读回对不上也不写第二遍，否则每小时多一条。"""
-    same = lambda ns: any(unsigned(n["body"]) == clean(body) for n in ns)
+    same = lambda ns: any(unsigned(n["body"]) == unsigned(clean(body)) for n in ns)   # 只差署名的算同一条
     ns, gone = notes_of(plat, iid)
     if not gone and same(ns): return "Crashlytics 上已经有一条一样的 note，没有重复写。", ns, None
     if gone or note_call(plat, iid, signed(body, uid)) is None: return "没有写入：Crashlytics 上已经没有这个 issue（长期没有新事件会被 Firebase 删除）。", None, None
@@ -448,7 +448,7 @@ def handle_comments(st, k, items, n, bad):
             said, other = comment_text(rp); m = NOTE_CMD.match(said); rid = rp["reply_id"]; old = done.get(rid)
             # 写成过的不再处理；被退回的，同事改了评论内容才再看一次
             if not m or (old and (old["ok"] or old["at"] == rp["update_time"])): continue
-            body = unsigned(m[1].strip()); n["seen"] += 1
+            body = m[1].strip(); n["seen"] += 1
             why = ("要写成一段，不能换行" if "\n" in body else "note 里不能 @同事，只能写文字和链接" if other else None if NOTE_OK.match(body)
                    else "开头要写成「<三段版本号> <类型>：」，类型只能是：修复、归因改进（非根因修复）、观察（非根因修复）")
             if DRY: log(f"  [dry-run] {iid[:8]} " + (f"退回：{why}" if why else f"会写入：{body}")); continue
