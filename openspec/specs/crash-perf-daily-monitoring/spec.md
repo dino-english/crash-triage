@@ -68,8 +68,8 @@
 #### Scenario: 不做 crash-free 用户率
 
 - **WHEN** 需要表达用户维度的崩溃率
-- **THEN** MUST NOT 声称「Crash-Free Users Rate」
-- **AND** 理由：缺乏可靠的「总用户数」分母（sessions.`instance_id` 与 crashlytics.`installation_uuid` 是两套 ID，对不上）
+- **THEN** MUST 直接取 Firebase 给的全版本 crash-free 用户率，MUST NOT 用 BigQuery 自己算
+- **AND** 理由：BigQuery 里缺乏可靠的「总用户数」分母（sessions.`instance_id` 与 crashlytics.`installation_uuid` 是两套 ID，对不上）
 
 ### Requirement: 统一阈值红绿灯
 

@@ -50,6 +50,7 @@ q_render perf-screens.sql TABLE="$TBL" LCD_START=2026-12-17 LCD_END=2026-12-19 V
 | `crash-issue-stacks.sql` | 指定 issue 的代表堆栈与影响范围（堆栈页用；占位符 `PLAT` / `TABLE` / `DAYS` / `IDS`） | `firebase_crashlytics` |
 | `sessions-by-version.sql` | 各版本会话数 / 设备数（**修复验证的分母**） | `firebase_sessions` |
 | `crash-issues.sql` | 致命崩溃 issue 聚合（issue_id / title / 事件数 / 最新时间戳） | `firebase_crashlytics` |
+| `crash-issue-windows.sql` | 指定 issue 的 24 小时 / 7 天 / 30 天次数与台数、每日次数、集中度（全部版本） | `firebase_crashlytics` |
 | `crash-rate.sql` | 崩溃率（分子 `firebase_crashlytics` 事件数 / 分母 `firebase_sessions` 会话数） | 双表 |
 | `crash-error-types.sql` | 三类事件的事件数 / 受影响安装数 / **前后台分布**（一次查询取三类；归一化表达式**全仓只此一处**） | `firebase_crashlytics` |
 | `crash-dimensions-nodenom.sql` | 无分母维度（页面 / 内存档等 sessions 表没有的维度）——⛔ **永远不给率**，⚠️ 列序与 `crash-dimensions.sql` 不同 | `firebase_crashlytics` |
@@ -91,6 +92,6 @@ subtitle 是异常类型（`java.util.concurrent.TimeoutException`）。故两�
 ## 待补
 
 - 崩溃率升级为 crash-free：**会话率可做**（`firebase_session_id` 覆盖率近 100%），见 change `crash-free-session-rate`；
-  **用户率不可做**——`crashlytics.installation_uuid`（64 字符十六进制）与 `sessions.instance_id`（22 字符 base64url）
-  是两个 ID 体系，实测 JOIN 匹配 0 行。当前崩溃率保持「事件数/会话数」口径不变。
+  **用户率在 BigQuery 里算不出**——`crashlytics.installation_uuid`（64 字符十六进制）与 `sessions.instance_id`（22 字符 base64url）
+  是两个 ID 体系，实测 JOIN 匹配 0 行；全版本的用户率取自 Firebase 接口（`bin/fetch-console-stats.py`）。当前崩溃率保持「事件数/会话数」口径不变。
 - `firebase_crashlytics` 目前只有 REALTIME 表（行数少，可能仍在回填），若后续出每日批表需复评 D3。

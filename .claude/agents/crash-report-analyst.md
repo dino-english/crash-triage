@@ -43,7 +43,7 @@ FROM \`$T\` WHERE event_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL
 
 ## 本仓库的既有边界（不要重复提议）
 
-- ⛔ **真实用户率做不了**：`installation_uuid`（crashlytics）与 `instance_id`（sessions）是两套 ID，JOIN 匹配 0 行。可 JOIN 的是 `firebase_session_id` ↔ `session_id`（crash-free 就走这条）。
+- ⛔ **用户率只有全版本的**（Firebase 接口 `reports/appSummary`，= 控制台顶部那个数，`bin/fetch-console-stats.py`）；分版本、分维度的算不出：`installation_uuid`（crashlytics）与 `instance_id`（sessions）是两套 ID，JOIN 匹配 0 行。可 JOIN 的是 `firebase_session_id` ↔ `session_id`（crash-free 就走这条）。
 - ⛔ **灰度关联做不了**：`remote_config_feature_rollouts` 恒空。
 - ⛔ **性能段不出根因**；崩溃段可出但须标「未经人工复核」。
 - ⛔ **台账只收有唯一标识、可跨周追踪的崩溃 issue**——性能是连续指标、无追踪 ID，不进台账。

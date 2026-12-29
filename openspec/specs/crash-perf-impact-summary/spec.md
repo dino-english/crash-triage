@@ -123,9 +123,9 @@
 
 #### Scenario: 要求用户崩溃率
 
-- **WHEN** 需要以用户为分母的崩溃率
+- **WHEN** 需要分版本或分维度的、以用户为分母的崩溃率
 - **THEN** MUST 拒绝并说明会话表不含任何用户标识、用户分母不存在
-- **AND** MUST NOT 与外部控制台的用户口径数字对照
+- **AND** 全版本的 crash-free 用户率 MUST 取自 Firebase，MUST NOT 与会话口径的数字互相对照
 
 ### Requirement: 影响面包含页面维度
 

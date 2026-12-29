@@ -34,7 +34,7 @@ bin/crash-{daily,weekly}.sh                编排（imperative shell）
 | `scan-fix-commits.sh` | argv（STATE / 两个仓库 / 天数） | `fixmap.json` + 退出码 |
 | `fetch-snapshot-bq.sh` | `export` 环境变量 | `snapshot.json` / `issues/*.json` + 退出码 |
 | `fetch-snapshot.sh` | argv + `export`（尤其 `REPOS_ROOT`） | `snapshot.json` / `report.md` / `issues/*.json` + 退出码 |
-| `render-ledger.sh` | argv | 台账 markdown（stdout，`\x1e` 分段） |
+| `render-ledger.sh` | argv + `export`（`CRASH_REPORT_ISSUE_STATES`、`CRASH_REPORT_ISSUE_WINDOWS` 两个文件路径） | 台账 markdown（stdout，`\x1e` 分段） |
 | `split-fix-list.py` | stdin | stdout |
 | `md2docx.py` | argv | DocxXML（stdout） |
 | `deliver.sh` | argv（manifest 路径） | 飞书产物 + `docs.json` / 归档 JSONL |
@@ -171,9 +171,11 @@ L2 拆两层，**数据不依赖模型**：
   - **分子分母不做 JOIN**：实测 crashlytics 的 `firebase_session_id` 只有 **83.9%** 能在 sessions 表找到对应会话，
     JOIN 会让那 16% 的崩溃会话从分子里消失、**高估** crash-free——高估是最坏方向。不 JOIN 则失真变成**低估**，
     故本值是**下界估计**，真实值不低于所示数字（报告上必须标注）。
-  - ⛔ **用户率做不了**：`crashlytics.installation_uuid`（64 字符十六进制）与 `sessions.instance_id`（22 字符 base64url）
-    是两个 ID 体系，实测 JOIN 匹配 **0 行**。而 **Firebase 控制台首屏给的正是用户率**——
-    两者数值不同（用户率通常更低），**报告必须标注不可直接对照**，否则读者必然拿会话率去对照控制台得出错误结论。
+  - **用户率只有全版本的，取自 Firebase**（2026-12-29，change `crash-card-firebase-windows`；此前写的「做不了」只对 BigQuery 成立）：
+    Crashlytics 接口 `reports/appSummary` 的 `crashFreeUsersPercentage`，窗口超过 24 小时、只筛 FATAL 时就是控制台顶部那个数。
+    `bin/fetch-console-stats.py` 取，取不到写「本轮没取到」。
+  - ⛔ **BigQuery 自己算不出用户率，分版本的也给不了**：`crashlytics.installation_uuid`（64 字符十六进制）与 `sessions.instance_id`（22 字符 base64url）
+    是两个 ID 体系，实测 JOIN 匹配 **0 行**。**报告必须标注会话率与用户率不可直接对照**——两者没有固定的高低关系（12-29 实测：iOS 用户率较低，Android 用户率较高）。
   - ⚠️ **阈值方向与其余指标相反**（越大越好）。`traffic_light()` 是「大于红线 → red」，直接套用会把 100% 判成红档
     且**不报错**，只会安静地把最健康的版本标红。实现上是**用坏方向值判定、好方向值展示**：
     判定传「崩溃会话率」与 `100 − 阈值`，展示 crash-free。
@@ -282,7 +284,8 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 - 🚨：① 修了仍在 **且报告版本集内 7 天仍有事件**（⛔ fixmap 的 `new_build_events` 是修复以来累计量，`fix-release-builds.sql` 无时间上界，单用会让早已平息的 issue 长期占紧急档）；② 未修的新增 / 回归 ≥ `TIER_NEW_MIN`(2) 台；③ 未修的长期 ≥ `TIER_LONG_MIN`(5) 台；④ 判定版本崩溃率 / ANR 率红档；⑤ 性能版本退化（比上一版差 ≥ `PERF_REGRESS_PCT`(20)% 且已达黄档、两版样本过闸门，**且两版日会话都 ≥ `SAMPLE_SESSION_MIN`**——⛔ 2026-10-12 首轮把日会话 30 的退场版 1.8.1 当基准，误报两条「退化」）。
 - 已修未发版：「已修未发版 + 发版判定 ok + OPEN」——与原「代码已修但未发版」计数**同一判定**。⚠️ 2026-12-21 起不再单成 ⏳ 段，并进 🔧 修复进度逐条列出（见下文「日报与周报同一骨架」），⛔ 照旧不进 👀。
 - 👀：其余。🔕 MUTED 一律 👀（人做过的处置决定）。发版判定不可得时 ⛔ 不依据修复状态判 🚨① / 已修未发版，理由文案 ⛔ 不说「未修」。
-- 台数 = **报告版本集**（最新 N 版 ∪ 告警判定版本，⛔ 不含性能兜底列）内 FATAL 受影响安装，跨版本相加（上界）。
+- **判档用的**台数 = **报告版本集**（最新 N 版 ∪ 告警判定版本，⛔ 不含性能兜底列）内 FATAL 受影响安装，跨版本相加（上界）。
+- **给人看的**次数与台数是另一套（2026-12-29，见下文「三个时间窗」）：全部版本、与 Firebase 同口径，⛔ 不参与判档。
 - 阈值 2 / 5 由生产 16 轮 L1 回测定（🚨 约 1–4 条/天），见 change design「Open Questions → 决定」。
 
 **慢帧 / 冻结判灯用平台整体值**（`perf-platform-frames.sql`，3d 完整日窗，与 `slow_pct_1d` 同算法）。
@@ -330,6 +333,22 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 唯一合理的「不红」做法是**首轮只着色不告警**（表格照常红字，`ALERTS` 里不加 ANR），人工确认一轮
 后再启用——理由是运营（避免无人值守时被当成流水线故障排查），不是数据。等价做法是**挑有人在场的
 时段上线**，二选一即可。
+
+### 三个时间窗：次数和台数怎么和 Firebase 对上（2026-12-29，change `crash-card-firebase-windows`）
+
+起因：群里拿 Firebase 的「24 小时 13 次」对日报的「7 天 5 台」，判定数据对不上。两边都没错，差在时间窗、版本范围、单位三处。
+
+- 日报、周报的 🚨 / 👀，和台账两张现状表，都给 24 小时 / 7 天 / 30 天。口径：**全部版本**、次数 = 事件数、台数 = `installation_uuid` 去重。⛔ 不加版本过滤，也不加 `is_fatal`（一个 issue 只有一种错误类型）。
+- SQL 只有一份 `bin/sql/crash-issue-windows.sql`，取数 `bin/lib/windows.sh`，渲染 `bin/lib/core/window.sh`（卡片、群消息、文档同一份定义）。三个窗口写死；30 天是 REALTIME 表分区保留期的上限。
+- 止点 = 查询时刻，随结果返回，卡片上的次数链接用同一段起止（`?&time=<起毫秒>:<止毫秒>`）。迟到事件会让 Firebase 上晚点再看多出几次，对数时先看这个。
+- 对数时次数应当逐条相同；台数允许差 1 左右：Firebase 的台数是近似去重（2026-12-29 实测同一次返回里有「6 次、7 台」），我们是精确去重。按 `topIssues` 对数要翻页（一页 200 条），排名靠后的 issue 不在首页，不等于 0。
+- 周报只取一次，在台账渲染之前；台账、🚨、👀 共用。⛔ 不要各查各的，几分钟内又有新崩溃就对不上。
+- 集中度（🎯）取最近的、至少 3 次事件的窗口；某个值占不到 40% 写「分散」；窗口内只有 1 台设备就写「只有 1 台设备」，不给百分比。
+- Firebase 标记（🔁）只查 🚨，每条一次接口调用。含义以官方为准：<https://firebase.google.com/docs/crashlytics/troubleshooting>。
+- 没取到一律写「没取到」或「—」，⛔ 不写 0。台账退回「— / 7 天次数 / —」，7 天用快照里的。
+- 卡片最多前 6 条 🚨 用三窗并排，之后只给一行次数。装不下时自动再减（`card_fits`，请求体上限 30 KB），⛔ 不写死条数：周报其他段落本身占一半，6 条就超。
+- 日报理由里的台数写「报告版本 7 天 N 台」（判档用），旁边的三个窗口是全部版本，两个数可以不同。
+- 周报的取数名单 = 数据层快照 + 模型分诊点到的 issue。只查快照会漏：11-30～12-28 五期里四期各有 1 条分诊条目不在快照里。
 
 ### 摘要行（卡片顶部的 🔴 / 🟡 行）
 
@@ -428,7 +447,7 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
   走嵌套结构⛔ 不塞进带分隔符的字符串）。⚠️ 只在跨版本时出括注，单版本时与主数字重复只增噪音。
   ⚠️ `users` 是去重安装数，**跨版本不可相加**，故版本维度只给事件数。
 - **卡片两个 crash-free 并列**：`94.29%(1.5.4) · 99.29%（全版本）`。前者答「新版发得怎么样」，
-  后者答「整体健不健康」，也才是与 Firebase 控制台数量级可对照的那个。
+  后者答「整体健不健康」。能直接和 Firebase 控制台对的是全版本**用户**口径（12-29 起卡片上有）。
   ⚠️ 新版刚放量时最新版比率基于个位数会话，**没有统计意义**——只给它会让读者把小样本值当作整体健康。
 - ⛔ **灰度关联做不了**：实测近 30 天 201 个崩溃事件中 `remote_config_feature_rollouts`
   **一条都没有**（字段存在但恒空）。要用它得先确认客户端是否在用 Remote Config rollouts 并正确上报。
@@ -623,6 +642,8 @@ fixmap 里存的值仍是「修了仍在」——`fix_release_verdict`、L1 告�
 | 标题 | `📊 崩溃日报 / 周报 · 月-日 时:分 · N 项需开发处理 / 今日（本周）无需开发处理` | 两个脚本，格式相同 |
 | 标签 | 🚨 紧急 N · 🛠️ 已修未发版 N · 👀 观察 N | 已修未发版 = `fix_progress_md` 的 `n_pend` |
 | 🚨 条目 | 「平台 · 标题」`短 id` → 红色标签 + 理由。标签：规则判定写复发 / 新增 / 回归 / 暴涨 / 持续出现，周报模型判定写 P0 / P1 | 两个脚本的 `tagof` 同一定义 |
+| 次数与台数 | 24 小时 / 7 天 / 30 天，🚨 三窗并排、👀 一列；台账两张表同一列 | `core/window.sh`（见「三个时间窗」） |
+| 全版本 crash-free | 📈 里用户口径在前、会话口径在后，不判灯 | `core/window.sh` `allver_cf_md` |
 | 正文顺序 | 🚨 → 🔧 修复进度 → 📋 问题盘点 →（周报：📌 本周变化 → ⚖️ 净变化 → 变化明细 → 🧭）→ 👀 → 📈 健康度 | 卡片、message.md 同顺序；文档首屏同顺序但到 👀 为止，健康度在正文章节 |
 | 🔧 修复进度 | 范围、有效率一行、该关未关个数、「复发 / 已修未发版」明细面板 | `core/fixrelease.sh` `fix_progress_md`；条目 `lib/common.sh` `fix_progress_build` |
 | 已验证 | 日报、周报都判 | `lib/common.sh` `fix_verify_apply`（读 `$STATE/runs`，零查询） |

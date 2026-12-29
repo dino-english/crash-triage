@@ -91,12 +91,19 @@ def convert(md, head_bg, zebra):
                 out.append(f'  <p>{colorize(inline(x))}</p>')
             out.append('</callout>')
             continue
-        # 列表
+        # 列表。缩进 2 格以上的是上一项的子项（只做一层），子列表要放在父项的 <li> 里面
         if re.match(r'^[-*]\s+', s):
-            out.append('<ul>')
+            items = []
             while i < len(lines) and re.match(r'^\s*[-*]\s+', lines[i]):
-                out.append('<li>' + colorize(inline(re.sub(r'^\s*[-*]\s+', '', lines[i]))) + '</li>')
+                x = colorize(inline(re.sub(r'^\s*[-*]\s+', '', lines[i])))
+                if items and re.match(r'^\s{2,}', lines[i]):
+                    items[-1][1].append(x)
+                else:
+                    items.append((x, []))
                 i += 1
+            out.append('<ul>')
+            out += ['<li>' + x + ('<ul>' + ''.join(f'<li>{y}</li>' for y in sub) + '</ul>' if sub else '') + '</li>'
+                    for x, sub in items]
             out.append('</ul>'); continue
         if s == '---':
             out.append('<hr/>'); i += 1; continue

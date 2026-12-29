@@ -38,7 +38,9 @@ LOCK_WAIT = int(os.environ.get("ISSUE_PAGES_LOCK_WAIT", "60"))
 LARK_TIMEOUT = 180   # 秒。限流退避在 lk 里，最长 80 秒；发卡片之前的每个外部调用都要有上限，挂住就等于当天没有日报
 
 URL_RE = re.compile(r"https://console\.firebase\.google\.com/v1/appid/project/[\w-]+/crashlytics/app/"
-                    r"1:\d+:(ios|android):[0-9a-f]+/issues/([0-9a-f]{32})(?![0-9a-f])")
+                    r"1:\d+:(ios|android):[0-9a-f]+/issues/([0-9a-f]{32})(?![0-9a-f]|\?&time=\d+:\d+)")
+# ⚠️ 带起止时刻的（?&time=<毫秒>:<毫秒>）是卡片上点次数用的，保留 Firebase（change crash-card-firebase-windows D6）：
+#    换成堆栈页就看不到那段时间的数据，而且只换到 id 为止，会拼出「堆栈页地址?&time=…」。
 LABEL = {"ios": "iOS", "android": "Android"}
 KIND = {"FATAL": "崩溃（闪退）", "ANR": "ANR（卡死）", "NON_FATAL": "非致命（App 没有闪退）"}
 # 上报工具自己的包装帧：owner 也是 DEVELOPER，但不是业务代码

@@ -10,7 +10,8 @@ ROOT="$(cd "$SELF_DIR/../.." && pwd)"
 . "$SELF_DIR/harness.sh"
 
 echo "── deliver.sh send_card：压缩 + 超预算降级 ──"
-h_load "$ROOT/bin/deliver.sh" send_card card_req_bytes || { h_summary; exit 1; }
+h_load "$ROOT/bin/deliver.sh" send_card || { h_summary; exit 1; }
+h_load "$ROOT/bin/lib/card.sh" card_req_bytes card_fits || { h_summary; exit 1; }
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 DRY_RUN=0; CHAT_ID="oc_test"; LARK_AS=bot; RUN_ID="test-run"; LK=(lark-cli)
@@ -68,5 +69,13 @@ reset
 CRASH_REPORT_CARD_MAX_BYTES=1000000 run "$T/big.json"
 h_assert_contains "$(cat "$T/content")" 'collapsible_panel' "大预算下面板保留"
 h_assert_eq "$(jq -c . "$T/big.json")" "$(cat "$T/content")" "内容仍是 jq -c 原样"
+
+echo "── card_fits：组卡时判断装不装得下，留 500 字节 ──"
+_c() { jq -cn --argjson n "$1" '{t:("a" * $n)}'; }   # 请求体 = n + 15 字节
+h_assert_eq "1000" "$(card_req_bytes "$(_c 985)")" "样本大小算准"
+CRASH_REPORT_CARD_MAX_BYTES=1500
+h_assert_rc 0 card_fits "$(_c 985)"
+h_assert_rc 1 card_fits "$(_c 986)"
+h_assert_rc 0 card_fits "$(_c 985 | jq .)"
 
 h_summary

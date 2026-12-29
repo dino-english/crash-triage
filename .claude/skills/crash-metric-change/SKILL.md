@@ -17,7 +17,7 @@ description: 改 crash-triage 任何指标数字 / 阈值 / 口径前的强制�
 ## 校验清单（动手前逐项过）
 
 1. 这个数字在哪几条渲染路径出现？⚠️ 行定义只有 `ROW_DEFS_DOC`（15 行；卡片版 `_CARD` 2026-10-11 已删），`ROW_DEFS` 是它的别名，两个名字各有调用点——先 `git grep -n ROW_DEFS bin` 数清，别名处改名不报错只静默拿空集合。
-2. 新口径与 Firebase 控制台 / Google Play 可比吗？不可比必须在报告标注（用户率做不了、Play ANR 口径不同——见口径文档）。
+2. 新口径与 Firebase 控制台 / Google Play 可比吗？不可比必须在报告标注（用户率只有 Firebase 给的全版本值、分版本算不出，Play ANR 口径不同——见口径文档）。
 3. 分母为 0 / 缺数怎么显示？「无法计算」不是 0 也不是 100%；缺数三态顺序不可颠倒。
 4. 动了 SQL？占位符只替换值；perf 系与 crashlytics/sessions 系字段路径不同不可共用模板。
 5. 改完跑 `check-scripts.sh`；声称零行为变更的部分走 `eqv-check` skill 的冻结缓存协议。

@@ -122,6 +122,28 @@ issue_url_prefix() { # $1=平台键 → stdout: URL 前缀（平台无效则空�
     "$FIREBASE_PROJECT" "$_app"
 }
 
+# 全版本 crash-free：回答「整体健不健康」。最新版那个回答「新版发得怎么样」——
+# 实测最新版 94.29% 基于 35 个会话，**没有统计意义**，却是卡片上唯一的 crash-free 数字。
+# 两个并列，各自标口径（design D4）。L1 / L2 共用（change crash-card-firebase-windows），依赖调用方已 source query.sh / bq.sh。
+allver_crashfree() { # $1=crash表 $2=sessions表 $3=窗口天数 → 「99.28<TAB>全版本致命事件数」或空
+  # ⚠️ 第二列供 MCP 快照印证「该端 OPEN 列表为空是真的没有」（见快照写入处 mcp_ok）——
+  #    ⛔ 不能拿第一列的「100.00」代替：那是四舍五入后的会话率，1 次崩溃也可能显示成 100.00。
+  local sql out cs se ev
+  [ -n "$1" ] && [ -n "$2" ] || { printf ''; return 0; }
+  # 版本过滤改成恒真，其余照用 crash-rate.sql（同一份 SQL，口径不会漂）。
+  # ⛔ **不能整行删掉**：sessions 子查询里那行就是 `WHERE ...`，删了会留下 `FROM ... AND` 语法错误。
+  # ⚠️ 版本过滤改成恒真：先渲染其余占位符，再把版本谓词整段替换掉。
+  #    ⛔ 不能让 {{VERSIONS}} 留到 q_render 的缺项检查——那会被当成漏传而失败，
+  #    故先替换谓词、再补一个不会被用到的 VERSIONS 值。
+  sql="$(q_render crash-rate.sql TABLE="$1" SESSIONS_TABLE="$2" DAYS="$3" VERSIONS="''" \
+         | sed -e 's|application.display_version IN (.*)|TRUE|g')"
+  out="$(trap - ERR; bqq csv "$sql" | tail -n +2 | head -1)" || return 0   # 失败只降级；不关 ERR 会先发一张假故障卡（F72）
+  cs="$(printf '%s' "$out" | cut -d, -f4)"; se="$(printf '%s' "$out" | cut -d, -f2)"
+  ev="$(printf '%s' "$out" | cut -d, -f1)"
+  { [ -n "$cs" ] && [ -n "$se" ] && [ "$se" != "0" ]; } || { printf ''; return 0; }
+  awk -v c="$cs" -v s="$se" -v e="$ev" 'BEGIN{printf "%.2f\t%s", 100 - c/s*100, e}'
+}
+
 # ── 🔧 修复进度的外壳层（change crash-report-issue-tally；L1 / L2 同一骨架，用户 2026-12-21 定）──
 # 已验证门槛：「已发版待验」上线满这么多天、含修复的包上 0 事件 → 🟢 已验证。
 # ⚠️ runs/ 只留 30 天（cleanup_old_runs），门槛必须 < 30；改保留期之前先看这里。

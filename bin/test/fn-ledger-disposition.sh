@@ -46,6 +46,7 @@ h_assert_eq "0" "$(jq -r '[to_entries[]|.value.note,.value.disposition]|map(sele
 # ⚠️ nf_rows 依赖 $DISPO_JSON / $DISPO_OK / $SNAPSHOT / issue_url_prefix，照抄生产接线。
 echo "── nf_rows：有结论 / 无结论 / 不可得 三态可分辨（design D5）──"
 h_load "$ROOT/bin/render-ledger.sh" nf_rows
+WIN_JSON='{}'
 issue_url_prefix() { printf ''; }
 jq -n --arg a "$ID_A" --arg b "$ID_B" '{nonfatal:{ios:[
   {issue_id:$a,title:"T1",subtitle:"S1",n:155,users:60,latest:"2026-09-21"},

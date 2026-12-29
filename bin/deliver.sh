@@ -391,13 +391,6 @@ publish_doc() { # $1=本地文件 $2=标题 $3=doc_id(可空) $4=文件夹 token
   printf '%s' "$u"
 }
 
-# 卡片作为 content 字段进请求体后的字节数（估算宁大勿小）：jq -Rs 给出 JSON 字符串转义后的长度；
-# lark-cli 是 Go 写的，encoding/json 默认把 < > & 转成 6 字节的 \u003c 一类，卡片里 <font>、<at> 标签很多，
-# 不算进去会低估。
-card_req_bytes() { # $1=压缩后的卡片 JSON → 字节数
-  printf '%s' "$1" | jq -Rs . | LC_ALL=C sed 's/[<>&]/&&&&&&/g' | wc -c | tr -d ' '
-}
-
 # 发交互卡片。--idempotency-key 用 run_id：同一次运行重跑不会发出第二张卡片。
 send_card() { # $1=card.json
   local card="$1"
@@ -836,7 +829,7 @@ case "$TYPE" in
     # send=false 只由 DRY RUN 产生（见 crash-weekly.sh §7）：正式跑批恒为 true，
     # 与本周有无变化无关。这里保留判断是为了手工构造 manifest 的排障场景——
     # 此时跳过卡片与文档，但**台账照常同步**：「不打扰群里」和「不记录数据」是两回事，
-    # 台账的事件量趋势与处置状态即便在平稳周也会变。
+    # 台账的次数与处置状态即便在平稳周也会变。
     WEEKLY_QUIET=0
     if [ "$(m send)" != "true" ]; then
       echo "  send=false：跳过卡片与文档，仅同步台账"

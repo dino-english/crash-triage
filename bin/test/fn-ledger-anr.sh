@@ -90,7 +90,7 @@ h_load "$ROOT/bin/render-ledger.sh" build_rows
 issue_url_prefix() { printf ''; }
 issue_url() { printf ''; }
 DAY=2026-09-28
-PREV_JSON='{}'; SEEN_JSON='{}'; SEEN_PREV_DAY=""; LIFECYCLE_OK=0; STATES_JSON='{}'
+PREV_JSON='{}'; SEEN_JSON='{}'; SEEN_PREV_DAY=""; LIFECYCLE_OK=0; STATES_JSON='{}'; WIN_JSON='{}'
 jq -n '{anr:{android:[{id:"4d05f9e74e77520b418eac3a355108f1",title:"nativePollOnce",events:20}]}}' > "$_T/snap.json"
 SNAPSHOT="$_T/snap.json"
 

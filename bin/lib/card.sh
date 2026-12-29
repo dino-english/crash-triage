@@ -69,3 +69,17 @@ version_notes_md() { # $1=iOS 版本集（空白分隔） $2=Android 版本集 �
     [ "$total" -gt "$hits" ] && more="- 另有 $((total - hits)) 条注记未显示\n"
     printf '%b%b' "$out" "$more"
 }
+
+# 卡片作为 content 字段进请求体后的字节数（估算宁大勿小）：jq -Rs 给出 JSON 字符串转义后的长度；
+# lark-cli 是 Go 写的，encoding/json 默认把 < > & 转成 6 字节的 \u003c 一类，卡片里 <font>、<at> 标签很多，
+# 不算进去会低估。
+card_req_bytes() { # $1=压缩后的卡片 JSON → 字节数
+  printf '%s' "$1" | jq -Rs . | LC_ALL=C sed 's/[<>&]/&&&&&&/g' | wc -c | tr -d ' '
+}
+
+# 组卡片时用：这张卡装得下吗。留 500 字节给投递时才填的文档链接和「没建成堆栈页」提示；
+# issue 链接投递时换成更短的堆栈页，所以按 Firebase 链接算只会偏大。
+card_fits() { # $1=卡片 JSON（可带缩进）
+  local max="${CRASH_REPORT_CARD_MAX_BYTES:-29000}"
+  [ "$(card_req_bytes "$(printf '%s' "$1" | jq -c .)")" -le $((max - 500)) ]
+}

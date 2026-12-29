@@ -26,7 +26,7 @@ echo '{"mapped":{}}' > "$_T/fix.json"
 echo '{}' > "$_T/diff.json"
 echo '{}' > "$_T/disp.json"
 {
-  printf '| 平台 | Issue ID | 标题 | 类型 | 首次纳入 | 处置状态 | 本次状态 | 事件量趋势 | 备注 |\n'
+  printf '| 平台 | Issue ID | 标题 | 类型 | 首次纳入 | 处置状态 | 本次状态 | 次数 24时/7天/30天（截至 09-29 05:31） | 备注 |\n'
   printf '|---|---|---|---|---|---|---|---|---|\n'
   printf '| Android | [4d05f9e7](https://x/issues/%s) | ta | FATAL | 2026-09-15 | 已修待验 | 🔁遗留 | 3 | abc1234 fix: x |\n' "$A"
   printf '| Android | [8101c07c](https://x/issues/%s) | tb | FATAL | 2026-09-01 | ✅已关闭（def5678） | 🔁遗留 | 1 | def5678 fix: y |\n' "$B"
@@ -60,5 +60,10 @@ h_assert_contains "$(row d4d4d4d4)" '| 未修 |'            '上一轮「未处�
 h_assert_contains "$(row e5e5e5e5)" '| 复发·发版判定不可得 |' '上一轮「修了仍在·…」→「复发·…」，后缀保留'
 h_assert_absent  "$out" '修了仍在'                         '⛔ 台账现状表不再出现「修了仍在」'
 h_assert_absent  "$out" '未处理'                           '⛔ 台账现状表不再出现「未处理」'
+
+echo "── 首次上线：线上那份还是旧列名「事件量趋势」，首次纳入 / 状态 / 备注照样沿用 ──"
+sed -i '' 's/次数 24时\/7天\/30天（截至 09-29 05:31）/事件量趋势/' "$_T/prev.md"
+h_assert_contains "$(head -1 "$_T/prev.md")" '| 事件量趋势 |' '夹具确实换成了旧列名'
+h_assert_eq "$out" "$(run)" '⛔ 只差表头列名，产出逐字相同'
 
 h_summary

@@ -152,7 +152,7 @@ mkdir -p "$OUT_DIR"
 . "$ROOT/bin/lib/query.sh" # SQL 占位符替换唯一入口（q_render），漏传占位符当场失败
 # 核心层（纯函数），与 L1 共用同一份实现——此前 _fmt / _until_epoch / win_* / stale_days
 # 在两个脚本里各存了一份，其中 stale_days 逐字节相同。
-for _c in format verdict version cache fixrelease tier owner diag; do
+for _c in format verdict version cache fixrelease tier owner diag window; do
   # shellcheck disable=SC1090
   . "$ROOT/bin/lib/core/${_c}.sh" || { echo "❌ 核心层缺失：bin/lib/core/${_c}.sh" >&2; exit 1; }
 done
@@ -162,6 +162,8 @@ done
 . "$ROOT/bin/lib/bq.sh" || { echo "❌ 外壳层缺失：bin/lib/bq.sh" >&2; exit 1; }
 # 负责人 @ 的取信号与读内容文件（change crash-owner-mention），L1 / L2 共用一份
 . "$ROOT/bin/lib/owner.sh" || { echo "❌ 外壳层缺失：bin/lib/owner.sh" >&2; exit 1; }
+# issue 三个时间窗与 Firebase 控制台数据（change crash-card-firebase-windows），L1 / L2 共用一份
+. "$ROOT/bin/lib/windows.sh" || { echo "❌ 外壳层缺失：bin/lib/windows.sh" >&2; exit 1; }
 # 技术诊断日聚合的取数与本地存储（change crash-tech-diagnostics），L1 / L2 共用一份
 . "$ROOT/bin/lib/diag.sh" || { echo "❌ 外壳层缺失：bin/lib/diag.sh" >&2; exit 1; }
 bq_init
@@ -463,6 +465,30 @@ else
   echo "  变化项：$CHANGED"
 fi
 
+# ── 4b-0. 三个时间窗的次数（change crash-card-firebase-windows）────────────
+# 台账、🚨、👀 共用这一次取数：快照里全部 issue（FATAL / ANR / NON_FATAL）一次查齐，⛔ 不各查各的——
+# 几分钟内又有新崩溃时，同一份周报里的两处会对不上。取不到只影响显示，不中断。
+SQL_DIR="${SQL_DIR:-$ROOT/bin/sql}"
+PROJECT="dino-english-497507"
+CRASH_TBL_IOS="$PROJECT.firebase_crashlytics.com_prime_dino_english_IOS_REALTIME"
+CRASH_TBL_AND="$PROJECT.firebase_crashlytics.com_prime_dino_english_ANDROID_REALTIME"
+step "三个时间窗的次数"
+_win_items="$(jq -c '[("ios","android") as $k
+  | ((((.[$k]) // [])[], ((.anr[$k]) // [])[]) | {plat:$k, id}), (((.nonfatal[$k]) // [])[] | {plat:$k, id:.issue_id})]' \
+  "$SNAP_NEW" 2>/dev/null || echo '[]')"
+# 模型分诊会点到数据层快照之外的 issue（11-30～12-28 五期里四期各 1 条），👀 / 🚨 里照样要有次数，一起查
+_win_items="$(printf '%s' "$_win_items" | jq -c --argjson p "$(jq -c '[.[]? | {plat:((.platform // "") | tostring | ascii_downcase), id:((.issue_id // "") | tostring | ascii_downcase)}]' "$OUT_DIR/analysis/priorities.json" 2>/dev/null || echo '[]')" \
+  '. + $p | unique_by(.id)')"
+WIN_ROWS="$(issue_win_rows "$_win_items" "$CRASH_TBL_IOS" "$CRASH_TBL_AND")"
+# 给 render-ledger.sh 的那一份：{asof:"MM-DD HH:MM", brief:{id:"24时 / 7天 / 30天"}}。⚠️ 子进程，走文件 + export
+_win_asof="$(printf '%s' "$WIN_ROWS" | jq -r '[.[].until_ms | tonumber] | max // empty' 2>/dev/null || true)"
+if [ -n "$_win_asof" ]; then _win_asof="$(date -r $((_win_asof / 1000)) '+%m-%d %H:%M')"; fi
+issue_win_apply "$_win_items" "$WIN_ROWS" '{}' | jq -c --arg t "$_win_asof" \
+  '{asof:$t, brief:([.[] | select(.win != null) | {key:.id, value:.win.brief}] | from_entries)}' \
+  > "$OUT_DIR/issue-windows.json" 2>/dev/null || echo '{}' > "$OUT_DIR/issue-windows.json"
+export CRASH_REPORT_ISSUE_WINDOWS="$OUT_DIR/issue-windows.json"
+echo "  取到 $(printf '%s' "$WIN_ROWS" | jq 'length') / $(printf '%s' "$_win_items" | jq 'length') 个 issue，截至 ${_win_asof:-—}"
+
 # ── 4b. 台账渲染（design D1/D2/D11，L2 独占产出，L1 不再碰台账）──────────
 # 本地源 $STATE/ledger/LEDGER.md：Issue 现状表在跑批期全量重算，变更时间线只追加真正变化。
 # 修复状态由 3. 的反扫驱动（bin/scan-fix-commits.sh），不依赖模型推断——
@@ -634,9 +660,6 @@ fi
 # 周报看「会话量 top2 的主力版本」——盘子里承载用户的大头是什么。
 # 两者常常不是同一批版本（新版刚放量时尤其），并列着看才完整（change crash-perf-latest-2-versions）。
 # 本段依赖 bq；bq 不可用时整段降级（周报核心是 MCP 变化摘要，不因放量段失败而不发）。
-SQL_DIR="${SQL_DIR:-$ROOT/bin/sql}"
-
-PROJECT="dino-english-497507"
 MIN_SESSIONS="${CRASH_REPORT_MIN_SESSIONS:-5}"
 WEEK_DAYS="${CRASH_REPORT_WEEK_DAYS:-7}"
 # WoW / 环比基准的时间下界。⚠️ 必须定义在**所有取数与渲染之前**——4b 崩溃侧环比与
@@ -1243,7 +1266,8 @@ if [ -s "$SNAP_NEW" ]; then
   fi
 fi
 NOTE_MD="$(printf '变化摘要口径：BigQuery 事件级（含已关闭 issue，全版本），近 %s 天窗，**纯脚本取数不经模型**。\n取数区间 %sd：%s\n主力版本 = 近 %s 天会话量 top2 **∪ 当日会话量 top1**（上限 3，每行标注入选理由）。⚠️ 「当日主力」那一版的窗口累计可能很小——它入选是因为**现在线上跑的是它**，与「盘子里的大头」是两个问题。日报看的是「版本号最新的 2 个版本」，三者互补，不可混比。\n崩溃率 = 事件数/会话数 · 对照分支：iOS %s · Android %s
-Crash-free 会话率 = 1 − 崩溃会话数/会话数，**会话口径**。⚠️ 与控制台首屏的**用户**口径不同、**不可直接对照**（用户率通常更低）；用户率不可得——两个数据源的用户标识不同源。本值为**下界估计**，真实值不低于所示数字。
+Crash-free 会话率 = 1 − 崩溃会话数/会话数，**会话口径**。⚠️ 与**用户**口径不同、**不可直接对照**；用户口径只有全版本的，取自 Firebase（= 看板顶部那个数），分版本的算不出——两个数据源的用户标识不同源。会话口径为**下界估计**，真实值不低于所示数字。
+24 小时 / 7 天 / 30 天次数与台数按**全部版本**算，与 Firebase 同口径。
 ANR 仅 Android（iOS 系统层无此概念）；ANR 率与崩溃率同分母，**与 Play 的用户感知 ANR 率口径不同，不可对照商店门槛**。非致命双端**不可比**（收口点覆盖不同）。\n%s%s%s%s' \
   "$WEEK_DAYS" "$WEEK_DAYS" "$WIN_COMPACT" "$WEEK_DAYS" "$IOS_BR" "$AND_BR" "$ANALYSIS_NOTE" "$PERF_STALE_NOTE" "$FACT_CACHE_NOTE" "$ANR_LEDGER_NOTE")"
 
@@ -1662,18 +1686,26 @@ fi
 # 负责人 @ 与模块归属覆盖率（change crash-owner-mention，design D4 / D5）。
 # ⚠️ 平台键：周报条目用 ios/android，owner_enrich 内部换算。⛔ 归属走确定性规则，不让模型决定 @ 谁。
 _own_fm="$(jq -c '.mapped // {}' "$FIXMAP_FILE" 2>/dev/null || echo '{}')"
-_own_ios_tbl="$PROJECT.firebase_crashlytics.com_prime_dino_english_IOS_REALTIME"
-_own_and_tbl="$PROJECT.firebase_crashlytics.com_prime_dino_english_ANDROID_REALTIME"
 if [ "${WEEK_N_URGENT:-0}" -gt 0 ]; then
-  WEEK_URGENT="$(owner_enrich "$WEEK_URGENT" "$_own_fm" "$_own_ios_tbl" "$_own_and_tbl")"
+  WEEK_URGENT="$(owner_enrich "$WEEK_URGENT" "$_own_fm" "$CRASH_TBL_IOS" "$CRASH_TBL_AND")"
 fi
 # 覆盖率：本周快照内全部 issue 按台数算「能归到具体模块」的占比。⛔ 只给分数不给百分比（样本小，百分比是伪精度）。
 WEEK_OWNER_COV=""
 OWNER_COV_MIN=10   # 某端受影响台数低于此值只给分数、不给补埋点建议（用户 2026-10-21）
 _own_all="$(jq -c '[("ios","android") as $k | (.[$k] // [])[]? | {plat:$k, id, users:(.users // 0)}]' "$SNAP_NEW" 2>/dev/null || echo '[]')"
 if [ "$(printf '%s' "$_own_all" | jq 'length')" -gt 0 ]; then
-  WEEK_OWNER_COV="$(owner_coverage_line "$(owner_coverage "$(owner_enrich "$_own_all" "$_own_fm" "$_own_ios_tbl" "$_own_and_tbl")")" "$OWNER_COV_MIN" 2>/dev/null || true)"
+  WEEK_OWNER_COV="$(owner_coverage_line "$(owner_coverage "$(owner_enrich "$_own_all" "$_own_fm" "$CRASH_TBL_IOS" "$CRASH_TBL_AND")")" "$OWNER_COV_MIN" 2>/dev/null || true)"
 fi
+# 三个时间窗（行在台账渲染之前已取齐）+ Firebase 看板的用户口径与标记（change crash-card-firebase-windows），与日报同一处代码
+CONSOLE_JSON="$(console_stats_fetch "$RUN_EPOCH" "$WEEK_DAYS" "$WEEK_URGENT")"
+WEEK_URGENT="$(issue_win_apply "$WEEK_URGENT" "$WIN_ROWS" "$CONSOLE_JSON")"; WEEK_WATCH="$(issue_win_apply "$WEEK_WATCH" "$WIN_ROWS" '{}')"
+IFS=$'\t' read -r IOS_CF_ALL _ <<< "$(allver_crashfree "$CRASH_TBL_IOS" "$PROJECT.firebase_sessions.com_prime_dino_english_IOS_REALTIME" "$WEEK_DAYS")"
+IFS=$'\t' read -r AND_CF_ALL _ <<< "$(allver_crashfree "$CRASH_TBL_AND" "$PROJECT.firebase_sessions.com_prime_dino_english_ANDROID_REALTIME" "$WEEK_DAYS")"
+_ucf_ios="$(console_users_pct "$CONSOLE_JSON" ios)"; _ucf_and="$(console_users_pct "$CONSOLE_JSON" android)"
+CF_ALL_IOS="$(allver_cf_md "$_ucf_ios" "${IOS_CF_ALL:-}" $'\n')"; CF_ALL_AND="$(allver_cf_md "$_ucf_and" "${AND_CF_ALL:-}" $'\n')"
+# 群消息 / 文档用的一行式（同一份数字）
+CF_ALL_LINE="$(allver_cf_line "$WEEK_DAYS" "$_ucf_ios" "${IOS_CF_ALL:-}" "$_ucf_and" "${AND_CF_ALL:-}")"
+echo "  全版本 crash-free：iOS 用户 ${_ucf_ios:-—} 会话 ${IOS_CF_ALL:-—} · Android 用户 ${_ucf_and:-—} 会话 ${AND_CF_ALL:-—}"
 # 卡片：三档 + 修复进度 + 本周变化 + 主力版本（change crash-report-attention-tiers，样稿 W2）
 WEEK_N_PEND="$(printf '%s' "$FIX_BLOCK" | jq -r '.pend_tag // "\(.n_pend // 0)"')"   # 标签文本：反扫两端不可用时是「—」
 # 判词与日报同一写法（用户 2026-12-21「两份报告同一骨架」）
@@ -1725,7 +1757,10 @@ if [ -s "$PERF_HISTORY" ]; then
   [ "$(printf '%s' "$CHART_P95" | jq '[.[].x]|unique|length' 2>/dev/null || echo 0)" -ge 2 ] || CHART_P95='[]'
 fi
 
-CARD_JSON="$(jq -n \
+# 🚨 每条三窗并排约 3 KB，一行次数约 1.3 KB，卡片上限 30 KB：先按前 6 条并排组，装不下就少并排一条，
+# 直到装得下。⛔ 不写死条数——周报其他段落本身就占一半，6 条时已经超限。
+for WIN_MAX in 6 5 4 3 2 1 0; do
+CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
   --arg hc "$HEADER_COLOR" --arg ht "📊 崩溃周报 · ${DAY:5} ${TS_HM} · ${WEEK_VERDICT}" \
   --arg hs "主力版本 · 近 ${WEEK_DAYS} 天${WEEK_TAG:+ $WEEK_TAG}" \
   --argjson nu "${WEEK_N_URGENT:-0}" --arg npend "${WEEK_N_PEND:-0}" --argjson nw "${WEEK_N_WATCH:-0}" \
@@ -1734,7 +1769,8 @@ CARD_JSON="$(jq -n \
   --arg wow "$ADOPT_WOW_PLAIN" --arg nm "$NOTE_MD" --arg ocov "$WEEK_OWNER_COV" \
   --argjson rows "${ADOPT_JSON:-[]}" --argjson chd "$CHART_DRILL" --arg dt "${DRILL_TITLE:-}" --arg dn "$DRILL_NOTE" \
   --argjson chp95 "${CHART_P95:-[]}" \
-  --arg tally "$WEEK_TALLY_MD" --argjson fb "$FIX_BLOCK" --arg net "$WEEK_NET_MD" '
+  --arg tally "$WEEK_TALLY_MD" --argjson fb "$FIX_BLOCK" --arg net "$WEEK_NET_MD" \
+  --arg cfi "$CF_ALL_IOS" --arg cfa "$CF_ALL_AND" "$(issue_card_defs)"'
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
@@ -1776,14 +1812,18 @@ CARD_JSON="$(jq -n \
                {tag:"text_tag", text:{tag:"plain_text", content:"🛠️ 已修未发版 \($npend)"}, color:"orange"},
                {tag:"text_tag", text:{tag:"plain_text", content:"👀 观察 \($nw)"}, color:"neutral"}]},
      body:{elements:(
-       [{tag:"markdown", content:("**🚨 紧急 · 开发要修**　" + g($srcn))}]
+       [{tag:"markdown", content:("**🚨 紧急 · 开发要修**　" + g($srcn)
+          + (if any($urg[]; .win != null) then "\n" + g("点次数可打开 Firebase 对应时间窗（要有权限）") else "" end))}]
        + (if ($urg | length) == 0
           then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 本周无需开发处理的崩溃</font>"}]
-          else [ $urg[] | block("red-50";
-                   "**\(pn) · \(ttl)** `\(.id[0:8])`\n" + ptag + rwhy
-                   + (if (.users // 0) > 0 and (rwhy | test("台") | not) then " · 7 天 \(.users) 台" else "" end)
-                   + (if (.fixmark // "") != "" then "\n" + g("修复状态：" + .fixmark) else "" end)
-                   + (if (.action // "") != "" then "\n" + g("👉 " + .action) else "" end) + who; (.url // "")) ]
+          # 前 $winmax 条给三个窗口并排，之后只给一行次数（与日报同一做法）
+          else [ $urg | to_entries[] | .key as $i | .value
+                 | ("**\(pn) · \(ttl)** `\(.id[0:8])`\n" + ptag + rwhy
+                   + (if .win == null and (.users // 0) > 0 and (rwhy | test("台") | not) then " · 7 天 \(.users) 台" else "" end)) as $head
+                 | ((if (.fixmark // "") != "" then "\n" + g("修复状态：" + .fixmark) else "" end)
+                   + (if (.action // "") != "" then "\n" + g("👉 " + .action) else "" end) + who) as $tail
+                 | if .win != null and $i < $winmax then ublock($head; $tail; (.url // ""))
+                   else block("red-50"; $head + "\n" + g(if .win != null then .win.text else winmiss end) + $tail; (.url // "")) end ]
           end)
        # 🔧 修复进度：与日报同一段（core fix_progress_md）。该关未关卡片只给个数，明细在完整报告（卡片 30 KB 上限）
        + [{tag:"markdown", content:("**🔧 修复进度**" + (if $fb.scope != "" then "　" + g($fb.scope) else "" end)), margin:"12px 0px 0px 0px"}]
@@ -1798,11 +1838,15 @@ CARD_JSON="$(jq -n \
        + (if ($wat | length) == 0 then [] else
             [{tag:"markdown", content:"**👀 观察 · 本周不用动**", margin:"12px 0px 0px 0px"},
              panel("观察 \($wat | length) 项 " + g("· 点开看");
-               "| 平台 | Issue | 标题 | 说明 |\n|---|---|---|---|\n"
-               + ([ $wat[] | "| \(pn) | \(lk) | \(ttl | gsub("\\|"; "/") | .[0:28]) | \(((.priority // "") + " " + ((.why // "") | gsub("\\|"; "/"))) | ltrimstr(" ")) |" ] | join("\n")))]
+               "| 平台 | Issue | 标题 | 次数 24时/7天/30天 | 说明 |\n|---|---|---|---|---|\n"
+               + ([ $wat[] | "| \(pn) | \(lk) | \(ttl | gsub("\\|"; "/") | .[0:28]) | \(winbrief) | \(((.priority // "") + " " + ((.why // "") | gsub("\\|"; "/"))) | ltrimstr(" ")) |" ] | join("\n")))]
           end)
        + [{tag:"hr", margin:"12px 0px 4px 0px"},
-          {tag:"markdown", content:("**📈 健康度**　" + g("主力版本 · 近 7 天 · 会话量 top2 ∪ 当日 top1"))}]
+          {tag:"markdown", content:("**📈 健康度**　" + g("用户口径 = Firebase 看板顶部那个数（7 天） · 下表：主力版本 · 近 7 天 · 会话量 top2 ∪ 当日 top1"))},
+          {tag:"column_set", flex_mode:"none", horizontal_spacing:"8px",
+           columns:[ ({n:"iOS", c:$cfi}, {n:"Android", c:$cfa})
+                     | {tag:"column", width:"weighted", weight:1, background_style:"grey-50", padding:"8px 10px 8px 10px",
+                        elements:[{tag:"markdown", content:("**\(.n) 全版本 crash-free**\n" + .c)}]} ]}]
        + (if ($rows | length) > 0 then [
            {tag:"table", page_size:10, row_height:"low",
             header_style:{text_align:"left", text_size:"normal", background_style:"grey", text_color:"default", bold:true, lines:1},
@@ -1835,12 +1879,15 @@ CARD_JSON="$(jq -n \
        + [{tag:"hr"},
           {tag:"div", text:{tag:"plain_text", content:$nm, text_size:"notation", text_color:"grey"}},
           {tag:"markdown", content:"📄 [完整报告](__REPORT_URL__) · 🗂 [崩溃跟踪索引](__INDEX_URL__) · 📁 [全部报告](__FOLDER_URL__)"}])}}')"
+if card_fits "$CARD_JSON"; then break; fi
+done
 
 # 群消息 markdown（message.md）：与卡片同一份数据的文本形态
-WEEK_MD_URGENT="$(printf '%s' "$WEEK_URGENT" | jq -r '.[] | "- \(if (.priority // "") != "" then .priority + " " else "" end)\(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(.why // "")\(if (.action // "") != "" then "；👉 " + .action else "" end)\(if (.fixmark // "") != "" then "（修复状态：" + .fixmark + "）" else "" end)\(if (.owner_mod // "") != "" then "（👤 \(.owner_mod) · \(.owner_src)\(if (.owner_id // "") == "" then " · 负责人未配置" else "" end)）" else "" end)"' 2>/dev/null || true)"
+WEEK_MD_URGENT="$(printf '%s' "$WEEK_URGENT" | jq -r "$(issue_card_defs)"'.[] | "- \(if (.priority // "") != "" then .priority + " " else "" end)\(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(.why // "")\(if (.action // "") != "" then "；👉 " + .action else "" end)\(if (.fixmark // "") != "" then "（修复状态：" + .fixmark + "）" else "" end)\(if (.owner_mod // "") != "" then "（👤 \(.owner_mod) · \(.owner_src)\(if (.owner_id // "") == "" then " · 负责人未配置" else "" end)）" else "" end)"
+  + (if .win == null then "\n  - " + winmiss else (winlines | map("\n  - " + .) | join("")) end)' 2>/dev/null || true)"
 [ -n "$WEEK_MD_URGENT" ] || WEEK_MD_URGENT="✅ 本周无需开发处理的崩溃"
 # 👀 观察（与日报同一骨架：卡片、群消息、文档首屏都有这一段）
-WEEK_MD_WATCH="$(printf '%s' "$WEEK_WATCH" | jq -r '.[] | "- \(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(((.priority // "") + " " + (.why // "")) | ltrimstr(" "))"' 2>/dev/null || true)"
+WEEK_MD_WATCH="$(printf '%s' "$WEEK_WATCH" | jq -r "$(issue_card_defs)"'.[] | "- \(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(((.priority // "") + " " + (.why // "")) | ltrimstr(" "))（次数 24时/7天/30天：\(winbrief)）"' 2>/dev/null || true)"
 # 卡片上灰字的那几段，群消息 / 文档用纯文本（⛔ 与卡片同一份数据，F35：两套渲染各写一份会漂）
 _ungrey() { sed -e "s|<font color='grey'>||g" -e 's|</font>||g'; }
 # ⛔ 带全角的段落先条件赋值再拼接，禁 ${var:+…}（CLAUDE.md 硬约束）
@@ -1868,7 +1915,10 @@ $CHANGES_MD
 
 ${WEEK_OWNER_COV}
 ${_wk_md_watch}
-**📈 健康度**　主力版本 · 近 ${WEEK_DAYS} 天 · 会话量 top2 ∪ 当日 top1
+**📈 健康度**
+${CF_ALL_LINE}
+
+主力版本 · 近 ${WEEK_DAYS} 天 · 会话量 top2 ∪ 当日 top1
 
 $(adopt_md)
 
@@ -1930,12 +1980,13 @@ REPORT="$STATE/reports/$DAY-weekly.md"
   [ -n "$RECUR_MD" ] && printf '%s\n\n' "$RECUR_MD"
   [ -n "$RECUR_MD" ] && printf '> ⚠️ 「回归」指该 issue 在**上一轮基准日**（取基准里 `last` 的最大值，**不是「上周」**）无记录、本轮重新出现。判定窗口是崩溃段的滚动窗口——「消失」是**窗口内无事件**，⛔ 不等于「已修复」。⛔ 只给分数不给百分比：基准规模小（本轮 '"$SEEN_SIZE"' 项），百分比是伪精度。\n\n'
   printf '## 二、主力版本（近 %s 天会话量 top2 ∪ 当日 top1）\n\n' "$WEEK_DAYS"
+  printf '%s\n\n' "$CF_ALL_LINE"
   adopt_md
   printf '\n> 日报盯的是「版本号最新的 2 个版本」（新版发得怎么样），本段盯的是「承载用户最多的版本」（盘子里的大头）。\n'
   printf '> 两段版本集常常不同，各自回答不同的问题，**不可混比**。\n'
   # G4（analyst）：crash-free 与 ANR 的必要标注原本在六段、离数字 155 行——标注必须随数字同现。
   # ⚠️ 六段（NOTE_MD）那份**不能删**，卡片用的是同一份文案。
-  printf '%s\n' '> Crash-free 为**会话**口径且为**下界估计**（分子刻意不做 JOIN，见口径段），⛔ 不可与 Firebase 控制台首屏的**用户**口径对照。'
+  printf '%s\n' '> 表内 Crash-free 为**会话**口径且为**下界估计**（分子刻意不做 JOIN，见口径段），⛔ 不可与表上方的**用户**口径对照。'
   printf '%s\n' '> ANR 率分母为会话数，与 Play Console「用户感知 ANR 率」（日活分母）**口径不同**，⛔ 不可对照商店门槛。'
   if [ -n "${ADOPT_WOW_MD:-}" ]; then printf '%b' "$ADOPT_WOW_MD"
   elif [ "$ADOPT_OK" = "1" ]; then printf '%s\n' '> 环比：本轮建立基准，下轮起显示与上一周的对比。'

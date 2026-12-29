@@ -58,6 +58,11 @@ h_assert_contains "$(jq -r '.body.elements[3].content' "$P/card.json")" "1 个 i
 h_assert_eq "页脚" "$(jq -r '.body.elements[-1].content' "$P/card.json")" "页脚仍在最后"
 h_assert_contains "$(grep permission.public "$FAKE_LARK/log" | head -1)" '"external_access": false' "关掉对外分享"
 h_assert_contains "$(grep '+create' "$FAKE_LARK/log" | head -1)" "--parent-token FOLDER" "建在指定目录"
+# 卡片上点次数的时间窗链接保留 Firebase；接口默认写法 ?&time=90d 照旧换（change crash-card-firebase-windows D6）
+printf '[**13 次**](%s?&time=1798417800000:1798504200000) [全部](%s?&time=90d)\n' "$UA" "$UA" > "$T/win.md"
+run link FOLDER "$T/win.md"
+h_assert_contains "$(cat "$T/win.md")" "[**13 次**]($UA?&time=1798417800000:1798504200000)" "时间窗链接不换成堆栈页"
+h_assert_eq "1" "$(grep -o console.firebase "$T/win.md" | wc -l | tr -d ' ')" "同一个 issue 的其他写法照旧换"
 x="$(page "ios|$I")"
 h_assert_contains "$x" "Home.open (Home.kt:42)" "列出我们自己的代码帧"
 h_assert_eq 1 "$(printf '%s' "$x" | grep -c 'FIRCLSx.m:1')" "上报工具自己的包装帧只在完整堆栈里出现一次"

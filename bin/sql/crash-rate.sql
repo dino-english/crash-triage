@@ -9,9 +9,10 @@
 -- 而高估是最坏的方向（报告说「99.4% 干净」实际更低）。两表各自按版本过滤即可，不 JOIN 则
 -- 失真方向变成**低估**（分子可能含分母外的会话），保守可接受，渲染层标注为「下界估计」。
 --
--- ⛔ **crash-free 用户率做不了**：`crashlytics.installation_uuid`（64 字符十六进制）与
+-- ⛔ **crash-free 用户率在 BigQuery 里算不出**：`crashlytics.installation_uuid`（64 字符十六进制）与
 -- `sessions.instance_id`（22 字符 base64url）是两个 ID 体系，实测 JOIN 匹配 **0 行**。
--- 而 Firebase 控制台首屏给的正是**用户**率——两者数值不同（用户率通常更低），**不可直接对照**。
+-- 全版本的用户率取自 Firebase 接口（bin/fetch-console-stats.py，= 控制台首屏那个数），分版本的没有；
+-- 用户率与会话率**不可直接对照**，没有固定的高低关系。
 -- 分子分母都用 {{DAYS}} 窗口，保证可比。
 -- 受影响安装数（installation_uuid）≠ session_id ≠ user.id：Android 不上报 user.id，
 -- session 与 installation 是两套 ID，此处只统计安装维度，不做 crash-free 用户率（缺可靠总用户分母）。

@@ -30,6 +30,18 @@ STATES_JSON='{}'
 if [ -n "$STATES_FILE" ] && [ -s "$STATES_FILE" ]; then
   STATES_JSON="$(jq -c . "$STATES_FILE" 2>/dev/null || echo '{}')"
 fi
+# 三个时间窗的次数 {"asof":"MM-DD HH:MM","brief":{"<32位id>":"24时 / 7天 / 30天"}}，由 crash-weekly.sh 落盘后 export
+#    （change crash-card-firebase-windows；与卡片同一次取数）。
+# ⛔ 没取到时另外两个窗口写「—」、7 天用快照里的次数，⛔ 不写 0——0 会被读成「没有崩」。
+WINDOWS_FILE="${CRASH_REPORT_ISSUE_WINDOWS:-}"
+WIN_JSON='{}'
+if [ -n "$WINDOWS_FILE" ] && [ -s "$WINDOWS_FILE" ]; then
+  WIN_JSON="$(jq -c . "$WINDOWS_FILE" 2>/dev/null || echo '{}')"
+fi
+# 列名带截止时刻：台账一周才更新一次，不写时刻的「24 小时」会被当成现在的 24 小时
+WIN_HEAD="次数 24时/7天/30天"
+_win_asof="$(printf '%s' "$WIN_JSON" | jq -r '.asof // ""' 2>/dev/null || true)"
+if [ -n "$_win_asof" ]; then WIN_HEAD="${WIN_HEAD}（截至 ${_win_asof}）"; fi
 
 # ── 处置结论存储（change crash-ledger-disposition-store，design D1/D2/D5）────
 # 人工结论的**唯一**存续途径。⛔ 不从上一版表格解析——NON_FATAL 表是按受影响安装取头部的
@@ -84,7 +96,7 @@ DIFF_FILE="$DIFF_TMP"
 trap 'rm -f "$DIFF_TMP"' EXIT
 
 # ── 解析已有现状表（若存在），建立 id → {first_seen, disposition, note} 的历史映射 ──
-# 表格列序固定：平台|Issue ID|标题|类型|首次纳入|处置状态|本次状态|事件量趋势|备注
+# 表格列序固定：平台|Issue ID|标题|类型|首次纳入|处置状态|本次状态|次数（三个时间窗）|备注
 # Issue ID 列渲染为短 id（8 位十六进制），用它反查历史（短 id 在当前 issue 集合内假定唯一，
 # 冲突场景走 5.3 的歧义分支，不落这张表）。
 PREV_JSON='{}'
@@ -97,7 +109,7 @@ if [ -n "$PREV_TABLE" ] && [ -s "$PREV_TABLE" ]; then
       # ⛔ Issue ID 列自 2026-09-10 起渲染为 `[短id](控制台url)`（见下方 build_rows 输出行），
       #    原样当键会让下面 `$prev[$short]` **永远查不到**——「沿用上一轮」静默失效（F63）。剥成短 id。
       sub(/^\[/, "", $3); sub(/\].*$/, "", $3)
-      # 列序：$1=(空) $2=平台 $3=Issue ID(短id) $4=标题 $5=类型 $6=首次纳入 $7=处置状态 $8=本次状态 $9=事件量趋势 $10=备注
+      # 列序：$1=(空) $2=平台 $3=Issue ID(短id) $4=标题 $5=类型 $6=首次纳入 $7=处置状态 $8=本次状态 $9=次数 $10=备注
       print $3 "\t" $6 "\t" $7 "\t" $10
     }
   ' "$PREV_TABLE" 2>/dev/null | jq -Rsc '
@@ -130,7 +142,7 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
     --arg etype "$etype" \
     --slurpfile fm "$FIXMAP" --argjson prev "$PREV_JSON" \
     --argjson seen "$SEEN_JSON" --arg prevday "$SEEN_PREV_DAY" --argjson lcok "$LIFECYCLE_OK" \
-    --argjson states "$STATES_JSON" '
+    --argjson states "$STATES_JSON" --argjson win "$WIN_JSON" '
     ($fm[0].mapped // {}) as $mapped |
     (if $etype == "ANR" then ((.anr[$key]) // []) else (.[$key] // []) end)[] |
     . as $iss |
@@ -196,7 +208,7 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
           # 也不会凭空刷出一屏「回归」。下一轮基准就位后自动切到三态。
           (if $p == null then "🆕新增" else "🔁遗留" end)
         end),
-      events: ($iss.events // 0),
+      events: ($win.brief[$iss.id] // "— / \($iss.events // 0) / —"),
       note: (if $fix != null then ($fix.commit + " " + $fix.subject)
              elif $p.note != null then $p.note
              else "" end)
@@ -206,7 +218,7 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
 }
 
 {
-  printf '| 平台 | Issue ID | 标题 | 类型 | 首次纳入 | 处置状态 | 本次状态 | 事件量趋势 | 备注 |\n'
+  printf '| 平台 | Issue ID | 标题 | 类型 | 首次纳入 | 处置状态 | 本次状态 | %s | 备注 |\n' "$WIN_HEAD"
   printf '|---|---|---|---|---|---|---|---|---|\n'
   build_rows "iOS" ios
   build_rows "Android" android
@@ -235,7 +247,7 @@ nf_rows() { # $1=平台标签 $2=snapshot key
   # ⛔ 结论只读不写：掉榜的 issue 其结论留在存储里，回榜时这行 join 自然把它接回来（D1）。
   local urlpre; urlpre="$(issue_url_prefix "$2")"
   jq -r --arg label "$1" --arg key "$2" --arg urlpre "$urlpre" \
-    --argjson dispo "$DISPO_JSON" --arg dispook "$DISPO_OK" '
+    --argjson dispo "$DISPO_JSON" --arg dispook "$DISPO_OK" --argjson win "$WIN_JSON" '
     # 单元格里的裸 | 会把一行切成两列且无任何告警——与 csv2tsv 防的是同一类错
     # （结论是人写的自由文本，写进一个 | 就能悄悄毁掉整张表的列对齐）。
     def cell(s): (s // "") | gsub("\\|"; "\\|");
@@ -243,14 +255,14 @@ nf_rows() { # $1=平台标签 $2=snapshot key
     ($dispo[.issue_id] // null) as $d |
     (if $dispook == "0" then "⚠️结论存储不可得" else cell($d.disposition) end) as $dcell |
     (if $dispook == "0" then "" else cell($d.note) end) as $ncell |
-    "| \($label) | \(if $urlpre == "" then .issue_id[0:8] else "[\(.issue_id[0:8])](\($urlpre)\(.issue_id))" end) | \(if (.title // "") == "" then "—" else .title end) | \(if (.subtitle // "") == "" then "—" else .subtitle end) | \(.n) | \(.users) | \(.latest) | \($dcell) | \($ncell) |"
+    "| \($label) | \(if $urlpre == "" then .issue_id[0:8] else "[\(.issue_id[0:8])](\($urlpre)\(.issue_id))" end) | \(if (.title // "") == "" then "—" else .title end) | \(if (.subtitle // "") == "" then "—" else .subtitle end) | \($win.brief[.issue_id] // "— / \(.n) / —") | \(.users) | \(.latest) | \($dcell) | \($ncell) |"
   ' "$SNAPSHOT" 2>/dev/null || true
 }
 NF_N_IOS="$(jq -r '((.nonfatal.ios) // []) | length' "$SNAPSHOT" 2>/dev/null || echo 0)"
 NF_N_AND="$(jq -r '((.nonfatal.android) // []) | length' "$SNAPSHOT" 2>/dev/null || echo 0)"
 if [ "$NF_N_IOS" != "0" ] || [ "$NF_N_AND" != "0" ]; then
   NF_TABLE="$({
-    printf '| 平台 | Issue ID | 位置 | 异常 | 事件 | 影响安装 | 最新 | 处置状态 | 备注 |\n'
+    printf '| 平台 | Issue ID | 位置 | 异常 | %s | 影响安装（7天） | 最新 | 处置状态 | 备注 |\n' "$WIN_HEAD"
     printf '|---|---|---|---|---|---|---|---|---|\n'
     nf_rows "iOS" ios
     nf_rows "Android" android

@@ -12,15 +12,17 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/bin/test/harness.sh"
+. "$ROOT/bin/lib/core/window.sh"
+. "$ROOT/bin/lib/card.sh"
 
-# 取出 `CARD_JSON="$(jq -n \` 起、到第一行以 `')"` 结尾止的整条语句
-card_stmt() { awk '/^CARD_JSON="\$\(jq -n \\$/ {on=1} on {print} on && /\x27\)"$/ {exit}' "$1"; }
+# 取出「for WIN_MAX … done」整段：组 CARD_JSON 的 jq 语句 + 装不下就少并排一条的循环
+card_stmt() { awk '/^for WIN_MAX in / {on=1} on {print} on && /^done$/ {exit}' "$1"; }
 
 STMT="$(card_stmt "$ROOT/bin/crash-weekly.sh")"
 echo "── 取出卡片 jq 语句 ──"
 case "$STMT" in
-  (*'def rwhy'*'__FOLDER_URL__'*) H_PASS=$((H_PASS+1)); echo "  ✅ 取到 CARD_JSON 整条语句（含 def rwhy 与页脚）";;
-  (*) H_FAIL=$((H_FAIL+1)); echo "  ❌ crash-weekly.sh 里取不到 CARD_JSON=\"\$(jq -n \\ … ')\" 语句——改了写法就同步本夹具的 card_stmt"
+  (*'def rwhy'*'__FOLDER_URL__'*'card_fits'*) H_PASS=$((H_PASS+1)); echo "  ✅ 取到组卡整段（含 def rwhy、页脚与大小判断）";;
+  (*) H_FAIL=$((H_FAIL+1)); echo "  ❌ crash-weekly.sh 里取不到「for WIN_MAX … done」整段——改了写法就同步本夹具的 card_stmt"
       h_summary; exit 1;;
 esac
 
@@ -47,6 +49,12 @@ base() {
 本周修复 = 本周有修复提交、且本期或上期有 FATAL 事件的 issue'
   WEEK_WATCH='[{"plat":"ios","id":"04deebf6feb8522665a349759d315ce2","title":"[libobjc.A.dylib] objc_release_x8","url":"","priority":"","why":"已发版待验","users":2}]'
   WEEK_N_WATCH=1
+  CF_ALL_IOS="$(allver_cf_md 99.95 99.98 $'\n')"; CF_ALL_AND="$(allver_cf_md "" 99.88 $'\n')"
+}
+# 给条目补上三个时间窗（与生产同一个 issue_win_attach；数值现编）：$1=条目 JSON
+with_win() {
+  issue_win_attach "$1" "$(printf '%s' "$1" | jq -c '[.[] | {issue_id:.id, until_ms:"1798504200000", n24:"0", u24:"0", n7:"12", u7:"3", n30:"13", u30:"4",
+    daily:["0","0","0","2","3","7","0"], fw:"7", top:[{k:"os",v:"18",n:"12"}]}]')" '{}' "https://ios/" "https://and/"
 }
 
 order_ok() { # $1=卡片 JSON → "true" 表示 🚨 → 🔧 → 📋 → 📌 → 👀 → 📈 依次出现
@@ -67,6 +75,12 @@ h_assert_eq "📊 崩溃周报 · 12-21 05:30 · 2 项需开发处理" "$(printf
 h_assert_eq "🚨 紧急 2|🛠️ 已修未发版 2|👀 观察 1" "$(printf '%s' "$OUT" | jq -r '[.header.text_tag_list[].text.content] | join("|")')" "三个标签"
 MD="$(md_of "$OUT")"
 h_assert_contains "$MD" "<text_tag color='red'>复发</text_tag> 修复 5b0dec2f 已发版，新包仍崩 · 7 天 1 台" "复发条目：红标签 + 去掉「复发：」的理由 + 补台数"
+h_assert_contains "$MD" "⚠️ 24 小时 / 7 天 / 30 天次数本轮没取到" "没有窗口数据：写明没取到，⛔ 不留空也不写 0"
+h_assert_contains "$MD" "| iOS | 04deebf6 | [libobjc.A.dylib] objc_relea | — |" "👀 表：没取到写「—」"
+h_assert_contains "$MD" "**iOS 全版本 crash-free**
+用户　**99.95%**
+会话　99.98%" "📈 全版本 crash-free：用户 + 会话两个口径"
+h_assert_contains "$MD" "用户　— 本轮没取到" "用户口径没取到要写明"
 h_assert_absent "$MD" "复发：" "理由开头的「复发：」不与标签重复"
 h_assert_contains "$MD" "<text_tag color='red'>新增</text_tag> 未修 · 7 天 3 台" "新增条目：理由自带台数"
 h_assert_absent "$MD" "7 天 3 台 · 7 天 3 台" "理由已含台数时不再补一次"
@@ -90,6 +104,42 @@ h_assert_contains "$MD" "<text_tag color='orange'>P1</text_tag> 本周事件最�
 h_assert_absent "$MD" "7 天 2 台 · 7 天 2 台" "模型理由已含台数时不再补"
 h_assert_contains "$MD" "修复状态：🛠️ 已修未发版" "修复状态行"
 h_assert_contains "$MD" "👉 按自定义键切簇" "建议动作行"
+
+echo "── ②b 有窗口数据：三个窗口并排，前 6 条之后只给一行次数 ──"
+base
+WEEK_VERDICT="7 项需开发处理"; WEEK_N_URGENT=7
+WEEK_URGENT="$(with_win "$(jq -cn '[range(1;8) | {plat:"android", id:("\(.)" * 32), title:"t\(.)", url:"https://stack/\(.)", users:3, priority:"P1", why:"理由\(.)", action:"动作\(.)", fixmark:""}]')")"
+WEEK_WATCH="$(with_win "$WEEK_WATCH")"
+OUT="$(h_run card)"; RC=$?
+h_assert_eq 0 "$RC" "7 条都有窗口数据 rc=0"
+MD="$(md_of "$OUT")"
+h_assert_eq "6" "$(printf '%s' "$OUT" | jq '[.body.elements[] | select(.tag == "column_set" and (.columns | length) == 1 and .columns[0].elements[1].tag == "column_set")] | length')" "前 6 条三个窗口并排"
+h_assert_contains "$MD" "<font color='grey'>7 天</font>
+[**12 次**](https://and/11111111111111111111111111111111?&time=1797899400000:1798504200000)
+<font color='grey'>3 台</font>" "每格：窗口名 / 可点的次数 / 台数"
+h_assert_contains "$MD" "<font color='grey'>24 小时 0 次 0 台 · 7 天 12 次 3 台 · 30 天 13 次 4 台</font>" "第 7 条给一行次数"
+h_assert_contains "$MD" "**Android · t7**" "第 7 条没有丢"
+h_assert_absent "$MD" "7 天 3 台" "有三个窗口就不再补「7 天 N 台」"
+h_assert_absent "$MD" "本轮没取到</font>" "有数据时没有「没取到」的灰字"
+h_assert_contains "$MD" "| iOS | 04deebf6 | [libobjc.A.dylib] objc_relea | 0 / 12 / 13 |" "👀 表给三个窗口的次数"
+h_assert_eq "7" "$(printf '%s' "$OUT" | jq '[.. | objects | select(.tag == "button")] | length')" "每条都有堆栈按钮"
+
+echo "── ②c 紧急项多、正文又长：少并排几条，⛔ 不超限、不丢条目 ──"
+base
+WEEK_VERDICT="10 项需开发处理"; WEEK_N_URGENT=10
+_long="https://console.firebase.google.com/v1/appid/project/p/crashlytics/app/1:000000000000:android:0000000000000000000000/issues/"
+WEEK_URGENT="$(issue_win_attach "$(jq -cn --arg l "$_long" '[range(0;10) | {plat:"android", id:("\(.)" * 32), title:("com.example.player.session.VeryLongTypeName.method\(.)"), url:($l + ("\(.)" * 32)), users:3, priority:"P1", why:("原因一句话说明" * 5), action:("动作一句话说明" * 5), fixmark:"⚠️ 复发", owner_mod:"player", owner_id:"ou_x", owner_src:"责任帧"}]')" \
+  "$(jq -cn '[range(0;10) | {issue_id:("\(.)" * 32), until_ms:"1798504200000", n24:"10", u24:"3", n7:"12", u7:"3", n30:"13", u30:"4", daily:["0","0","0","2","3","7","0"], fw:"7", top:[{k:"os",v:"18",n:"12"},{k:"screen",v:"ExampleViewController",n:"12"}]}]')" '{}' "$_long" "$_long")"
+WEEK_CHG_TABLE="$(jq -rn '"| 平台 | 变化 | Issue |\n|---|---|---|\n" + ([range(0;24) | "| iOS | 🆕 新增 | 677eb41\(.) 一行变化说明文字 |"] | join("\n"))')"
+OUT="$(h_run card)"; RC=$?
+h_assert_eq 0 "$RC" "10 条紧急 rc=0"
+SZ="$(card_req_bytes "$(printf '%s' "$OUT" | jq -c .)")"
+h_assert_eq "true" "$([ "$SZ" -le 28500 ] && echo true || echo "$SZ")" "装得进飞书上限（预留 500 字节给投递时填的链接）"
+WN="$(printf '%s' "$OUT" | jq '[.body.elements[] | select(.tag == "column_set" and (.columns | length) == 1 and .columns[0].elements[1].tag == "column_set")] | length')"
+h_assert_eq "true" "$([ "$WN" -ge 1 ] && [ "$WN" -lt 6 ] && echo true || echo "$WN")" "只是少并排几条，不是全部退回一行"
+MD="$(md_of "$OUT")"
+h_assert_eq "10" "$(printf '%s' "$MD" | grep -c '^\*\*Android · com.example')" "10 条一条不少"
+h_assert_eq "$((10 - WN))" "$(printf '%s' "$MD" | grep -c '24 小时 10 次 3 台 · 7 天 12 次 3 台 · 30 天 13 次 4 台')" "没并排的都有一行次数"
 
 echo "── ③ 🚨 为空、🔧 算不出：不留空段、不出明细面板 ──"
 base

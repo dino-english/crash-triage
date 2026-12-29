@@ -34,6 +34,7 @@ description: 零行为重构的冻结缓存等价性验收——改前抓基线�
 
 - ⛔ **冻结缓存只冻 bq，冻不住模型**：`$STATE/issues/*.json` 与 `snapshot.json` 由 `fetch-snapshot.sh` 的模型路径写，
   两次跑批的事件条数与引号/换行风格都可能不同（实测 69 vs 70 条）。diff 时显式排除它们并单独人工看，⚠️ 排除要说出来。
+- 全版本 crash-free 用户口径和 🔁 Firebase 标记来自 Crashlytics 接口（`fetch-console-stats.py`），也不在冻结范围：两次跑批跨了时间就可能差 0.01。三个时间窗的次数走 bq，冻得住。
 - 预期差异要逐条解释掉：两次基线间做过真投递 → docs.json 多日期键，是环境变化不是回归。
 - 跑批放后台并给足时限：外部 timeout 杀进程会触发 ERR trap 向飞书发**假故障告警**。
 - 刻意的产物变化（如新增一行标注）应在 diff 里**恰好**只出现那几行——多一行都要追。

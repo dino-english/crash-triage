@@ -48,7 +48,7 @@ TBD - created by archiving change crash-report-attention-tiers. Update Purpose a
 #### Scenario: 每条紧急项自带理由与入口
 
 - **WHEN** 呈现一条 🚨
-- **THEN** MUST 写明平台、标题、issue 短 id、一句「为什么紧急」与 7 天影响台数
+- **THEN** MUST 写明平台、标题、issue 短 id、一句「为什么紧急」与 24 小时 / 7 天 / 30 天的次数和台数（见「issue 条目给出与 Firebase 同口径的三个时间窗」）
 - **AND** 影响量 MUST 写「台」（`installation_uuid` 去重），MUST NOT 写「人」
 - **AND** MUST 提供指向该 issue 堆栈页的直达按钮（页面没建成时指向控制台）
 
@@ -95,6 +95,12 @@ P0 / P1 条目的 `issue_id` MUST 同时出现在本轮**数据层**快照（与
 ### Requirement: 健康度面板按平台分判
 
 卡片 SHALL 以健康度面板呈现各端判定版本的整体指标，iOS 与 Android 分列。每个数字 MUST 独立判灯，MUST NOT 两端合用一盏灯。只有命中红 / 黄档的数字着色，正常值以裸值呈现。
+
+#### Scenario: 全版本与判定版本分开写
+
+- **WHEN** 渲染日报或周报的健康度
+- **THEN** 每端 MUST 先给全版本 crash-free（用户口径 + 会话口径），再给判定版本 / 主力版本的指标
+- **AND** 全版本的数字 MUST NOT 判灯着色
 
 #### Scenario: 一端红一端正常
 
@@ -152,7 +158,7 @@ P0 / P1 条目的 `issue_id` MUST 同时出现在本轮**数据层**快照（与
 
 | 内容 | 组件 |
 | --- | --- |
-| 🚨 条目 | `column_set` 色底块 + `button` |
+| 🚨 条目 | `column_set` 色底块，内嵌三列 `column_set`（三个时间窗）+ `button`；第 7 条起只用色底块 + 一行次数 |
 | 次要列表（👀、修复进度明细） | `collapsible_panel`（默认收起）内的 markdown 表格语法 |
 | 健康度 | 两列 `column_set` |
 
@@ -275,3 +281,41 @@ P0 / P1 条目的 `issue_id` MUST 同时出现在本轮**数据层**快照（与
 
 - **WHEN** 某端本期 issue 行数达到取数 SQL 的上限
 - **THEN** 该端总数 MUST 写成「≥N」，脚注 MUST 说明表中各数都是下限
+
+### Requirement: issue 条目给出与 Firebase 同口径的三个时间窗
+
+日报与周报的 🚨、👀 条目 SHALL 给出该 issue 最近 24 小时、7 天、30 天的次数；🚨 另给台数、近 7 天每日走势、集中度与 Firebase 标记。口径 MUST 与 Firebase 控制台的 issue 页一致：全部版本、次数 = 事件数、台数 = `installation_uuid` 去重。
+
+理由：2026-12-29 群里拿 Firebase 的「24 小时 13 次」对日报的「7 天 5 台」，判定数据对不上。两边都没错，差在时间窗、版本范围和单位三处。
+
+#### Scenario: 🚨 条目
+
+- **WHEN** 呈现一条 🚨 且取到了时间窗数据
+- **THEN** 卡片 MUST 把三个时间窗并排，次数 MUST 可点，打开 Firebase 上同一个 issue、同一段起止时间
+- **AND** 第 7 条起，或整张卡片超出大小预算时靠后的条目，MAY 只给一行文字，次数与台数 MUST 一样给全
+- **AND** MUST NOT 因为紧急条目多而超出飞书请求体上限
+- **AND** 群消息与文档首屏 MUST 给出同样的数字
+
+#### Scenario: 👀 条目
+
+- **WHEN** 呈现一条 👀
+- **THEN** MUST 给出三个时间窗的次数
+
+#### Scenario: 分档不受影响
+
+- **WHEN** 判定一个 issue 属于哪一档
+- **THEN** MUST 仍按报告版本集内的 7 天台数判，MUST NOT 使用三个时间窗的数字
+- **AND** 口径说明 MUST 写明两者不同
+
+#### Scenario: 没取到
+
+- **WHEN** 时间窗查询失败
+- **THEN** MUST 写「本轮没取到」或「—」，MUST NOT 写 0
+- **AND** 报告 MUST 照常产出
+
+#### Scenario: 集中度
+
+- **WHEN** 呈现一条 🚨 的集中度
+- **THEN** MUST 取最近的、至少 3 次事件的时间窗，并写明是哪个窗；都不足 3 次则不出这一行
+- **AND** 某个值占该窗次数不到 40% 时 MUST 写「分散」，MUST NOT 点名
+- **AND** 该窗内只有 1 台设备时 MUST 写明「只有 1 台设备」，MUST NOT 给百分比

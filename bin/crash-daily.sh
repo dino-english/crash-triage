@@ -250,7 +250,7 @@ fi
 . "$ROOT/bin/lib/repo.sh" || { echo "❌ 外壳层缺失：bin/lib/repo.sh" >&2; exit 1; }   # repo_fetch / fix_release_ok：⛔ 不退化（缺了发版判定会全被改写成不可得）
 # 核心层（纯函数）。不依赖任何全局，加载顺序任意；缺失则整跑失败——
 # 这些是阈值判定与格式化的唯一实现，退化版本会静默产出错误数字，比直接失败危险得多。
-for _c in format verdict version cache fixrelease tier owner diag; do
+for _c in format verdict version cache fixrelease tier owner diag window; do
   # shellcheck disable=SC1090
   . "$ROOT/bin/lib/core/${_c}.sh" || { echo "❌ 核心层缺失：bin/lib/core/${_c}.sh" >&2; exit 1; }
 done
@@ -262,6 +262,8 @@ done
 . "$ROOT/bin/lib/bq.sh" || { echo "❌ 外壳层缺失：bin/lib/bq.sh" >&2; exit 1; }
 # 负责人 @ 的取信号与读内容文件（change crash-owner-mention），L1 / L2 共用一份
 . "$ROOT/bin/lib/owner.sh" || { echo "❌ 外壳层缺失：bin/lib/owner.sh" >&2; exit 1; }
+# issue 三个时间窗与 Firebase 控制台数据（change crash-card-firebase-windows），L1 / L2 共用一份
+. "$ROOT/bin/lib/windows.sh" || { echo "❌ 外壳层缺失：bin/lib/windows.sh" >&2; exit 1; }
 # 技术诊断日聚合的取数与本地存储（change crash-tech-diagnostics），L1 / L2 共用一份
 . "$ROOT/bin/lib/diag.sh" || { echo "❌ 外壳层缺失：bin/lib/diag.sh" >&2; exit 1; }
 bq_init
@@ -898,33 +900,12 @@ done
 
 # 影响面维度：**只对最新 N 版取**（主力补充列不下钻）。与 1d 同一条成本控制思路——
 # 每版本每端 3 次额外查询，全列铺开会让整跑时间显著上升，而旧版的维度分布变化慢。
-# 全版本 crash-free：回答「整体健不健康」。最新版那个回答「新版发得怎么样」——
-# 实测最新版 94.29% 基于 35 个会话，**没有统计意义**，却是卡片上唯一的 crash-free 数字。
-# 两个并列，各自标口径（design D4）。
-allver_crashfree() { # $1=crash表 $2=sessions表 → 「99.28<TAB>全版本致命事件数」或空
-  # ⚠️ 第二列供 MCP 快照印证「该端 OPEN 列表为空是真的没有」（见快照写入处 mcp_ok）——
-  #    ⛔ 不能拿第一列的「100.00」代替：那是四舍五入后的会话率，1 次崩溃也可能显示成 100.00。
-  local sql out cs se ev
-  [ -n "$1" ] && [ -n "$2" ] || { printf ''; return 0; }
-  # 版本过滤改成恒真，其余照用 crash-rate.sql（同一份 SQL，口径不会漂）。
-  # ⛔ **不能整行删掉**：sessions 子查询里那行就是 `WHERE ...`，删了会留下 `FROM ... AND` 语法错误。
-  # ⚠️ 版本过滤改成恒真：先渲染其余占位符，再把版本谓词整段替换掉。
-  #    ⛔ 不能让 {{VERSIONS}} 留到 q_render 的缺项检查——那会被当成漏传而失败，
-  #    故先替换谓词、再补一个不会被用到的 VERSIONS 值。
-  sql="$(q_render crash-rate.sql TABLE="$1" SESSIONS_TABLE="$2" DAYS="$CRASH_DAYS" VERSIONS="''" \
-         | sed -e 's|application.display_version IN (.*)|TRUE|g')"
-  out="$(bqq csv "$sql" | tail -n +2 | head -1)" || return 0
-  cs="$(printf '%s' "$out" | cut -d, -f4)"; se="$(printf '%s' "$out" | cut -d, -f2)"
-  ev="$(printf '%s' "$out" | cut -d, -f1)"
-  { [ -n "$cs" ] && [ -n "$se" ] && [ "$se" != "0" ]; } || { printf ''; return 0; }
-  awk -v c="$cs" -v s="$se" -v e="$ev" 'BEGIN{printf "%.2f\t%s", 100 - c/s*100, e}'
-}
 
 step "影响面维度（机型 / 系统版本 / 时段，仅最新 $VERSION_COUNT 版）"
 for v in $IOS_NEWEST; do collect_dims ios "$v" "$IOS_CRASH_TBL" "$SESS_IOS"; done
 for v in $AND_NEWEST; do collect_dims and "$v" "$AND_CRASH_TBL" "$SESS_AND"; done
-IFS=$'\t' read -r IOS_CF_ALL IOS_FATAL_ALL <<< "$(allver_crashfree "$IOS_CRASH_TBL" "$SESS_IOS")"
-IFS=$'\t' read -r AND_CF_ALL AND_FATAL_ALL <<< "$(allver_crashfree "$AND_CRASH_TBL" "$SESS_AND")"
+IFS=$'\t' read -r IOS_CF_ALL IOS_FATAL_ALL <<< "$(allver_crashfree "$IOS_CRASH_TBL" "$SESS_IOS" "$CRASH_DAYS")"
+IFS=$'\t' read -r AND_CF_ALL AND_FATAL_ALL <<< "$(allver_crashfree "$AND_CRASH_TBL" "$SESS_AND" "$CRASH_DAYS")"
 echo "  全版本 crash-free：iOS ${IOS_CF_ALL:-—}% · Android ${AND_CF_ALL:-—}%"
 
 # ── 天级单日值：只跟踪最新 N 版（主力补充列不进 1d/历史，design D11 成本控制）──
@@ -2158,12 +2139,20 @@ CARD_FOCUS="$(card_focus_line)"
 # 健康度：判定版本的整体指标，**每个数字独立判灯**（design D3/D4）。红档另加 🔴——状态色不能只靠颜色传达。
 hmark() { case "$1" in *'<font color=red>'*) printf '%s 🔴' "$1";; *) printf '%s' "$1";; esac; }
 health_md() { # $1=plat键 $2=平台名 → markdown（判定版本为空则空）
-  local v nv dev val ws wp lines="" cst
-  if [ "$1" = ios ]; then v="$IOS_ALERT_VER"; nv="$IOS_V1"; else v="$AND_ALERT_VER"; nv="$AND_V1"; fi
-  [ -n "$v" ] || { printf ''; return 0; }
+  local v nv dev val ws wp lines="" cst ucf scf
+  if [ "$1" = ios ]; then v="$IOS_ALERT_VER"; nv="$IOS_V1"; ucf="$(console_users_pct "$CONSOLE_JSON" ios)"; scf="${IOS_CF_ALL:-}"
+  else v="$AND_ALERT_VER"; nv="$AND_V1"; ucf="$(console_users_pct "$CONSOLE_JSON" android)"; scf="${AND_CF_ALL:-}"; fi
+  if [ -z "$v" ]; then
+    # 没有判定版本时，全版本的两个数不受影响，照给；两个都没有才整栏不出
+    if [ -n "$ucf$scf" ]; then printf '**%s**\n**全版本 crash-free**\n%s' "$2" "$(allver_cf_md "$ucf" "$scf" $'\n')"; fi
+    return 0
+  fi
   CELL_BREVITY=1
   dev="$(mv_ "$1" "$v" adopt.devices)"
-  lines="**$2 ${v}** <font color='grey'>${dev:-—} 设备/天</font>"
+  lines="**$2 ${v}** <font color='grey'>${dev:-—} 设备/天</font>
+**全版本 crash-free**
+$(allver_cf_md "$ucf" "$scf" $'\n')
+<font color='grey'>───</font>"
   cst="$(mv_ "$1" "$v" crash.state)"
   if [ "$cst" = ok ]; then
     val="$(mv_ "$1" "$v" crash.crash_free_pct)"
@@ -2173,7 +2162,7 @@ health_md() { # $1=plat键 $2=平台名 → markdown（判定版本为空则空�
         "$(awk -v y="$CRASH_FREE_YELLOW" 'BEGIN{printf "%.2f", 100-y}')" "${val}%")")$(sample_note "$1" "$v")"
     else val='无法计算'; fi
     lines="${lines}
-crash-free　${val}"
+crash-free（会话）　${val}"
     val="$(mv_ "$1" "$v" crash.rate_pct)"
     [ -n "$val" ] && lines="${lines}
 崩溃率　$(hmark "$(cell_color "$val" "$CRASH_RATE_RED" "$CRASH_RATE_YELLOW" "${val}%")")"
@@ -2343,6 +2332,17 @@ if [ "$(printf '%s' "$_own_urg" | jq 'length')" -gt 0 ]; then
   echo "  负责人：$(printf '%s' "$_own_urg" | jq -r '[.[] | "\(.id[0:8])→\(.owner_mod // "—")（\(.owner_src // "未判")）"] | join(" · ")')"
 fi
 
+# 三个时间窗的次数 / 走势 / 集中度，Firebase 看板的用户口径与标记（change crash-card-firebase-windows）。
+# ⛔ 只加展示字段，不参与分档——档位在上面已经定了。标记只查 🚨（每条一次接口调用）。
+CONSOLE_JSON="$(console_stats_fetch "$RUN_EPOCH" "$CRASH_DAYS" "$_own_urg")"
+CF_ALL_LINE="$(allver_cf_line "$CRASH_DAYS" "$(console_users_pct "$CONSOLE_JSON" ios)" "${IOS_CF_ALL:-}" "$(console_users_pct "$CONSOLE_JSON" android)" "${AND_CF_ALL:-}")"
+if [ "$(printf '%s' "$TIERS_JSON" | jq 'length')" -gt 0 ]; then
+  TIERS_JSON="$(issue_win_apply "$TIERS_JSON" "$(issue_win_rows "$TIERS_JSON" "$IOS_CRASH_TBL" "$AND_CRASH_TBL")" "$CONSOLE_JSON")"
+  # 理由里的台数只算报告版本（判档用），三个窗口算全部版本：并排出现时要写明，否则同是「7 天」两个数对不上
+  TIERS_JSON="$(printf '%s' "$TIERS_JSON" | jq -c 'map(if .win != null then .why |= sub("7 天 (?<n>[0-9]+) 台"; "报告版本 7 天 \(.n) 台") else . end)')"
+  echo "  24 小时 / 7 天 / 30 天次数：$(printf '%s' "$TIERS_JSON" | jq -r '[.[] | "\(.id[0:8]) \(.win.brief // "没取到")"] | join(" · ")')"
+fi
+
 # 卡片上的流水线说明：摘要里**除指标灯行之外**的全部（判定回退 / 内部构建 / MCP 与事实层降级 /
 # 发版判定不可得 / 性能停更 / 全版本口径的 issue 变化）。指标灯已在健康度面板逐格着色，⛔ 不再重复成行。
 CARD_NOTES="$(printf '%s\n' "$SUMMARY_MD" | grep -v '^$' \
@@ -2398,13 +2398,13 @@ HEADER_SUB="判定版本 iOS ${IOS_ALERT_VER:-—} · Android ${AND_ALERT_VER:-�
 SESS_FALLBACK_NOTE=""
 { [ "$SESS_IOS_FALLBACK" = 1 ] || [ "$SESS_AND_FALLBACK" = 1 ]; } && SESS_FALLBACK_NOTE="；⚠️ 放量回退批量表（可能停更）"
 HEALTH_IOS="$(health_md ios iOS)"; HEALTH_AND="$(health_md and Android)"
-HEALTH_FOOT="全版本 crash-free：iOS ${IOS_CF_ALL:-—}% · Android ${AND_CF_ALL:-—}% · 性能 ${PERF_DAYS}d：$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL") · 崩溃 ${CRASH_DAYS}d · 只给超阈值的数字上色，灯按平台分判"
-NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本合计值不输出。分档：🚨 = 复发且近 %s 天仍有事件 / 新增·回归 ≥%s 台 / 长期 ≥%s 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥%s%%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。\n取数区间 性能 %sd：%s\n取数区间 放量 %sd：%s\n取数区间 崩溃 %sd：%s%s\nCrash-free=会话口径（与控制台的用户口径不可比，且为下界估计）· ANR 率与 Play 门槛口径不同 · 慢帧 >16ms / 冻结 >700ms 为帧级占比，判灯用平台整体值、最差页只作线索' \
+HEALTH_FOOT="用户口径 = Firebase 看板顶部那个数（${CRASH_DAYS} 天） · 性能 ${PERF_DAYS}d：$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL") · 崩溃 ${CRASH_DAYS}d · 只给超阈值的数字上色，灯按平台分判"
+NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本合计值不输出。分档：🚨 = 复发且近 %s 天仍有事件 / 新增·回归 ≥%s 台 / 长期 ≥%s 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥%s%%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。\n取数区间 性能 %sd：%s\n取数区间 放量 %sd：%s\n取数区间 崩溃 %sd：%s%s\n24 小时 / 7 天 / 30 天次数与台数按全部版本算，与 Firebase 同口径；紧急判定仍只看报告版本 · 会话口径 crash-free 为下界估计，与用户口径不可比 · ANR 率与 Play 门槛口径不同 · 慢帧 >16ms / 冻结 >700ms 为帧级占比，判灯用平台整体值、最差页只作线索' \
   "$VERSION_COUNT" "$CRASH_DAYS" "$TIER_NEW_MIN" "$TIER_LONG_MIN" "$PERF_REGRESS_PCT" \
   "$PERF_DAYS"  "$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL")" \
   "$DAYS"       "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$DAYS" "$ADOPTION_UNTIL")" \
   "$CRASH_DAYS" "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$CRASH_DAYS" "$CRASH_UNTIL")" "$SESS_FALLBACK_NOTE")"
-# 观察面板里的影响集中等行：💚 全版本 crash-free 已在健康度脚注，⛔ 不重复
+# 观察面板里的影响集中等行：💚 全版本 crash-free 已在 📈 健康度的两栏里，⛔ 不重复
 WATCH_EXTRA="$(printf '%s\n' "$CARD_FOCUS" | grep -v '^💚' | grep -v '^$' || true)"
 # 面板里统一用表（用户 2026-10-11）：影响集中 / 归因 / 放量等行转成「项 | 内容」两列表，按第一个全角冒号拆。
 # 没有冒号的说明行（前后台摘要）整行进「内容」列，「项」写「说明」。⚠️ awk 按字节找「：」，对 UTF-8 是安全的
@@ -2418,13 +2418,16 @@ if [ -n "$WATCH_EXTRA" ]; then
          else       printf "| 说明 | %s |\n", $0 }')"
 fi
 
-CARD_JSON="$(jq -n \
+# 🚨 每条三窗并排约 3 KB，一行次数约 1.3 KB，卡片上限 30 KB：先按前 6 条并排组，装不下就少并排一条，
+# 直到装得下。⛔ 不写死条数——周报其他段落本身就占一半，6 条时已经超限。
+for WIN_MAX in 6 5 4 3 2 1 0; do
+CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
   --arg hc "$HEADER_COLOR" --arg ht "$HEADER_TITLE" --arg hs "$HEADER_SUB" \
   --argjson nu "${TIER_N_URGENT:-0}" --argjson nw "${TIER_N_WATCH:-0}" \
   --argjson tiers "$TIERS_JSON" --argjson metric "$TIER_METRIC" \
   --arg hi "$HEALTH_IOS" --arg ha "$HEALTH_AND" --arg hf "$HEALTH_FOOT" \
   --argjson drill "$DRILL_ELEMS" --arg notes "$CARD_NOTES" --arg wx "$WATCH_EXTRA_TABLE" --arg nm "$NOTE_MD" \
-  --arg tally "$TALLY_MD" --argjson fb "$FIX_BLOCK" --arg npend "${FIX_N_PEND:-0}" '
+  --arg tally "$TALLY_MD" --argjson fb "$FIX_BLOCK" --arg npend "${FIX_N_PEND:-0}" "$(issue_card_defs)"'
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
@@ -2462,14 +2465,19 @@ CARD_JSON="$(jq -n \
                {tag:"text_tag", text:{tag:"plain_text", content:"🛠️ 已修未发版 \($npend)"}, color:"orange"},
                {tag:"text_tag", text:{tag:"plain_text", content:"👀 观察 \($nw)"}, color:"neutral"}]},
      body:{elements:(
-       [{tag:"markdown", content:"**🚨 紧急 · 开发要修**"}]
+       [{tag:"markdown", content:("**🚨 紧急 · 开发要修**" + (if any($u[]; .win != null) then "　" + g("点次数可打开 Firebase 对应时间窗（要有权限）") else "" end))}]
        + (if ($u | length) + ($metric | length) == 0
           then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 今日无需开发处理的崩溃</font>"}]
           else
             # 理由去掉标签已经说过的开头（「复发」「新增 · 」…），避免「「新增」 新增 · …」这种重复
-            [ $u[] | block("red-50";
-                "**\(pn) · \(ttl)** `\(.id[0:8])`\n<text_tag color=\u0027red\u0027>\(tagof)</text_tag> \(.why | sub("^(复发：|新增 · |回归（曾消失又重现） · |暴涨 · |长期 · )"; ""))"
-                + (if (.by_ver // "") != "" then "\n" + g("7 天：" + .by_ver) else "" end) + who; (.url // "")) ]
+            # 前 $winmax 条给三个窗口并排，之后只给一行次数
+            [ $u | to_entries[] | .key as $i | .value
+              | "**\(pn) · \(ttl)** `\(.id[0:8])`\n<text_tag color=\u0027red\u0027>\(tagof)</text_tag> \(.why | sub("^(复发：|新增 · |回归（曾消失又重现） · |暴涨 · |长期 · )"; ""))" as $head
+              | if .win != null and $i < $winmax then ublock($head; who; (.url // ""))
+                else block("red-50"; $head
+                  + (if .win != null then "\n" + g(.win.text)
+                     else (if (.by_ver // "") != "" then "\n" + g("7 天：" + .by_ver) else "" end) + "\n" + g(winmiss) end)
+                  + who; (.url // "")) end ]
             + [ $metric[] | block("red-50"; "**\(.title)**\n<text_tag color=\u0027red\u0027>\(.tag)</text_tag> \(.why)"; "") ]
           end)
        # 🔧 修复进度：与周报同一段（core fix_progress_md；原「⏳ 等发版」并进来，已修未发版逐条在明细表里）
@@ -2483,8 +2491,8 @@ CARD_JSON="$(jq -n \
             [{tag:"markdown", content:"**👀 观察 · 今天不用动**", margin:"12px 0px 0px 0px"},
              panel("观察 \($w | length) 项 " + g("· 点开看");
                (if ($w | length) > 0 then
-                  "| 平台 | Issue | 标题 | 7天台数 | 说明 |\n|---|---|---|---|---|\n"
-                  + ([ $w[] | "| \(pn) | \(lk) | \(ttl | gsub("\\|"; "/") | .[0:28]) | \(.users) | \(.why | gsub("\\|"; "/")) |" ] | join("\n"))
+                  "| 平台 | Issue | 标题 | 次数 24时/7天/30天 | 说明 |\n|---|---|---|---|---|\n"
+                  + ([ $w[] | "| \(pn) | \(lk) | \(ttl | gsub("\\|"; "/") | .[0:28]) | \(winbrief) | \(.why | gsub("\\|"; "/")) |" ] | join("\n"))
                 else "" end)
                + (if $wx != "" then (if ($w | length) > 0 then "\n\n" else "" end) + $wx else "" end))]
           end)
@@ -2501,6 +2509,8 @@ CARD_JSON="$(jq -n \
           {tag:"div", text:{tag:"plain_text", content:$nm, text_size:"notation", text_color:"grey"}},
           {tag:"markdown", content:"📄 [完整报告](__DETAIL_URL__) · 🗂 [崩溃跟踪索引](__INDEX_URL__) · 📁 [全部报告](__FOLDER_URL__)"}]
      )}}')"
+if card_fits "$CARD_JSON"; then break; fi
+done
 
 # markdown 回退视图（调试与 message.md；结构化卡片投递失败时人也能读）
 # **文档专用**的 markdown 表：全量行 × 版本列，与 xml_table 同口径。
@@ -2522,13 +2532,14 @@ md_table_doc() { # $1=plat $2=版本列 $3=V1 $4=V2
 # 卡片的 markdown 回退视图（message.md / DRY RUN 预览）：与结构化卡片同一份数据（TIERS_JSON / 健康度 / 下钻），
 # ⚠️ 结构化卡片与这里是**同一张卡的两套渲染**——改档位或健康度必须两处一起改（F35：预览与实发不一致）。
 tier_md_list() { # $1=档(urgent|release|watch) → markdown 列表（空档输出空）
-  printf '%s' "$TIERS_JSON" | jq -r --arg t "$1" '.[] | select(.tier == $t)
+  printf '%s' "$TIERS_JSON" | jq -r --arg t "$1" "$(issue_card_defs)"'.[] | select(.tier == $t)
     | "- \(if .plat == "ios" then "iOS" else "Android" end) " +
       (if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) +
       (if (.title // "") == "" then "" else " " + (.title | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) end) + " — \(.why)" +
       (if $t == "release" and (.fix_subject // "") != "" then "（修复：\(.fix_subject)）" else "" end) +
-      (if (.by_ver // "") != "" and $t != "watch" then "（\(.by_ver)）" else "" end) +
-      (if $t == "urgent" and (.owner_mod // "") != "" then "（👤 \(.owner_mod) · \(.owner_src)\(if (.owner_id // "") == "" then " · 负责人未配置" else "" end)）" else "" end)' 2>/dev/null || true
+      (if $t == "watch" then "（次数 24时/7天/30天：\(winbrief)）" elif .win == null and (.by_ver // "") != "" then "（\(.by_ver)）" else "" end) +
+      (if $t == "urgent" and (.owner_mod // "") != "" then "（👤 \(.owner_mod) · \(.owner_src)\(if (.owner_id // "") == "" then " · 负责人未配置" else "" end)）" else "" end) +
+      (if $t != "urgent" then "" elif .win == null then "\n  - " + winmiss else (winlines | map("\n  - " + .) | join("")) end)' 2>/dev/null || true
 }
 TIER_MD_URGENT="$(tier_md_list urgent)"
 _tm="$(printf '%s' "$TIER_METRIC" | jq -r '.[] | "- \(.title) — \(.tag)：\(.why)"' 2>/dev/null || true)"
@@ -2999,7 +3010,7 @@ REPORT="$STATE/reports/$DAY-daily.md"
   [ -n "$VERSION_NOTES_MD" ] && printf '%s\n' "$VERSION_NOTES_MD"
   verdict_line ios "iOS" "$IOS_V1" "$IOS_V2"
   verdict_line and "Android" "$AND_V1" "$AND_V2"
-  printf '\n'
+  printf '\n%s\n\n' "$CF_ALL_LINE"
 
   printf '### 影响多少人\n\n'
   printf '| 平台 | 版本 | 受影响安装 | 受影响用户 | 崩溃事件 | 集中度 |\n|---|---|---|---|---|---|\n'
@@ -3115,8 +3126,8 @@ REPORT="$STATE/reports/$DAY-daily.md"
   printf -- '- **崩溃**：BigQuery `firebase_crashlytics` 事件级（含已关闭 issue，不受 issue 开关状态影响）。\n'
   printf -- '- **崩溃率**：事件数 / 会话数；分母为 0 显示「无法计算」。与 Crash-free 互补——前者答「崩溃有多频繁」，后者答「多少会话是干净的」。\n'
   printf -- '- **Crash-free 会话率**：1 − 崩溃会话数 / 会话数，只计致命崩溃（ANR 与非致命各有自己的行）。同一会话崩多次只计一次。\n'
-  printf -- '  - ⚠️ **会话**口径，与 Firebase 控制台首屏、应用商店的**用户**口径**不同，不可直接对照**（用户率通常更低——一个用户在任一会话崩过就算）。\n'
-  printf -- '  - ⚠️ 用户口径**当前不可得**：两个数据源的用户标识不同源（`installation_uuid` 64 字符十六进制 vs `instance_id` 22 字符 base64url，实测关联 0 行）。\n'
+  printf -- '  - ⚠️ **会话**口径，与 Firebase 控制台首屏、应用商店的**用户**口径**不同，不可直接对照**。\n'
+  printf -- '  - ⚠️ 用户口径只有**全版本**的，取自 Firebase（= 看板顶部那个数，近 7 天）；分版本的算不出：两个数据源的用户标识不同源（`installation_uuid` 64 字符十六进制 vs `instance_id` 22 字符 base64url，实测关联 0 行）。\n'
   printf -- '  - ⚠️ 本值为**下界估计**：分子分母取自两张表，未出现在会话表里的崩溃会话仍计入分子，故真实值**不低于**所示数字。\n'
   printf -- '- **慢帧 / 冻结**：帧级占比（单帧 >16ms / >700ms），「最差页」为该窗口内慢帧率最高的页面。\n'
   printf -- '- **数据缺失三态**：`表未同步`（表不存在）/ `数据未同步`（表整体无数据）/ `该版本无数据`（表有数据但该版本 0 行，新版在滞后的性能表里属常态）。\n'
@@ -3277,14 +3288,17 @@ tier_xml_paras() { # $1=档(urgent|release|watch)
     urgent)  emoji="🚨"; bg="light-red";    ttl="紧急 · 开发要修";;
     *)       emoji="👀"; bg="light-blue";   ttl="观察 · 今天不用动";;
   esac
-  items="$(printf '%s' "$TIERS_JSON" | jq -r --arg t "$1" '.[] | select(.tier == $t)
+  items="$(printf '%s' "$TIERS_JSON" | jq -r --arg t "$1" "$(issue_card_defs)"'.[] | select(.tier == $t)
     | "  <p><b>" + ((if .plat == "ios" then "iOS" else "Android" end) + " · " + (if (.title // "") == "" then "（标题未取到）" else .title[0:48] end) | @html) + "</b> "
       + (if (.url // "") != "" then "<a href=\"" + (.url | @html) + "\">" + .id[0:8] + "</a>" else .id[0:8] end)
       + " — " + (.why | @html)
       + (if $t == "release" and (.fix_subject // "") != "" then "（修复：" + (.fix_subject | @html) + "）" else "" end)
-      + (if (.by_ver // "") != "" and $t != "watch" then "<span text-color=\"gray\">（" + (.by_ver | @html) + "）</span>" else "" end)
+      + (if $t == "watch" then "<span text-color=\"gray\">（次数 24时/7天/30天：" + winbrief + "）</span>"
+         elif .win == null and (.by_ver // "") != "" then "<span text-color=\"gray\">（" + (.by_ver | @html) + "）</span>" else "" end)
       + (if $t == "urgent" and (.owner_mod // "") != "" then "<span text-color=\"gray\">（👤 " + ((.owner_mod + " · " + .owner_src + (if (.owner_id // "") == "" then " · 负责人未配置" else "" end)) | @html) + "）</span>" else "" end)
-      + "</p>"' 2>/dev/null || true)"
+      + "</p>"
+      + (if $t != "urgent" then "" elif .win == null then "\n  <p><span text-color=\"gray\">" + winmiss + "</span></p>"
+         else (winlines | map("\n  <p>" + (gsub("\\*\\*"; "") | @html) + "</p>") | join("")) end)' 2>/dev/null || true)"
   [ "$1" = urgent ] && metric="$(printf '%s' "$TIER_METRIC" | jq -r '.[] | "  <p><b>" + (.title | @html) + "</b> — " + (.tag | @html) + "：" + (.why | @html) + "</p>"' 2>/dev/null || true)"
   if [ -z "$items" ] && [ -z "$metric" ]; then
     [ "$1" = urgent ] || return 0
@@ -3387,6 +3401,7 @@ build_report_xml() {
         printf '<p>%s</p>\n' "$(printf '%s' "$line" | xesc | sed -e 's/⚠️ 变差/<span text-color="red">⚠️ 变差<\/span>/' -e 's/✅ 变好/<span text-color="green">✅ 变好<\/span>/')"
       done
 
+    printf '<p>%s</p>\n' "$(printf '%s' "$CF_ALL_LINE" | xesc | sed -E 's/\*\*([^*]+)\*\*/<b>\1<\/b>/g')"
     printf '<h2>影响多少人</h2>\n'
     sum_impact_rows | awk -F, '{printf "\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"\n",$1,$2,$3,$4,$5,$6}' > "$TMP/sum-impact.csv"
     xml_csv_table "$TMP/sum-impact.csv" '平台,版本,受影响安装,受影响用户,崩溃事件,集中度' '1,2,3,4,5,6'
@@ -3458,7 +3473,7 @@ build_report_xml() {
     printf '  <p><b>口径</b></p>\n'
     printf '  <p>版本过滤：三段只统计最新 %s 个版本；版本清单取自 firebase_sessions 活表，按版本号排序（非会话量）。会话量 top2 不在其中时补「主力」列。</p>\n' "$VERSION_COUNT"
     printf '  <p>崩溃：BigQuery firebase_crashlytics 事件级（含已关闭 issue）。崩溃率 = 事件数 / 会话数；分母为 0 显示「无法计算」。</p>\n'
-    printf '  <p>Crash-free 会话率 = 1 − 崩溃会话数 / 会话数，只计致命崩溃。<b>会话口径，与控制台首屏的用户口径不同、不可直接对照</b>（用户口径不可得：两个数据源的用户标识不同源）。本值为<b>下界估计</b>，真实值不低于所示数字。</p>\n'
+    printf '  <p>Crash-free 会话率 = 1 − 崩溃会话数 / 会话数，只计致命崩溃。<b>会话口径，与控制台首屏的用户口径不同、不可直接对照</b>（用户口径只有全版本的，取自 Firebase；分版本的算不出：两个数据源的用户标识不同源）。本值为<b>下界估计</b>，真实值不低于所示数字。</p>\n'
     printf '  <p>慢帧 / 冻结：帧级占比（单帧 &gt;16ms / &gt;700ms），「最差页」为窗口内慢帧率最高的页面。</p>\n'
     printf '  <p>缺数三态：表未同步（表不存在）/ 数据未同步（表整体无数据）/ 该版本无数据（表有数据但该版本 0 行，新版在滞后的性能表里属常态）。</p>\n'
     printf '  <p>环比：卡片「对比」列 = 最新版 − 上一版；本节 DoD/WoW = 同版本天级单日值。两者口径不同，不可混读。</p>\n'
