@@ -207,7 +207,7 @@ fi
 #    而 `bin/test/` 下另有 8 个夹具、共 77 条断言**从来没被验收链执行过**——
 #    写完即失效，与「一个不会红的检查项」等价。⚠️ 它们全部离线、秒级、当时全绿，
 #    没被跑纯粹是因为这行写死了一个文件名，新增夹具要靠人记得回来改。
-# ⚠️ 逐个跑而不是 `for f in …; do bash "$f"; done || rc=1`：后者只保留最后一个的退出码。
+# ⚠️ 逐个判退出码，不写 `for f in …; do bash "$f"; done || rc=1`：后者只保留最后一个的退出码。
 # ⛔ **跳过不是通过**（2026-09-21）：`fn-fetch-events-mcp.sh` 在缺 PyYAML 的机器上
 #    会自己跳过，而它覆盖的正是 429 退避、取不到不落盘这些最危险的分支。
 #    夹具原本打一行 ℹ️ 就 exit 0，混在一片 ✅ 里**看起来像通过了**——
@@ -215,17 +215,26 @@ fi
 #    约定：夹具用**退出码 77** 自述「缺依赖、跳过」，这里单独计数并在末尾报出来。
 _FX_SKIPPED=0
 _FX_SKIPPED_NAMES=""
+# 4 个一起跑（逐个跑要几分钟）：各写各的输出和退出码，全部跑完再按文件名顺序打印、判定，输出不会混在一起。
+# ⛔ 没有退出码 = 没跑完，算失败，不当通过。
+_FX_OUT="$(mktemp -d)"
+printf '%s\0' "$SELF_DIR"/test/fn-*.sh \
+  | xargs -0 -n 1 -P 4 bash -c 'n="$1/${2##*/}"; bash "$2" > "$n.out" 2>&1; echo $? > "$n.rc"' _ "$_FX_OUT"
 for _fx in "$SELF_DIR"/test/fn-*.sh; do
   [ -f "$_fx" ] || continue
-  _fxrc=0
-  bash "$_fx" || _fxrc=$?
-  if [ "$_fxrc" = 77 ]; then
+  _fxn="$_FX_OUT/$(basename "$_fx")"
+  cat "$_fxn.out" 2>/dev/null
+  _fxrc="$(cat "$_fxn.rc" 2>/dev/null || true)"
+  if [ -z "$_fxrc" ]; then
+    echo "❌ $(basename "$_fx") 没跑完"; rc=1
+  elif [ "$_fxrc" = 77 ]; then
     _FX_SKIPPED=$((_FX_SKIPPED + 1))
     _FX_SKIPPED_NAMES="${_FX_SKIPPED_NAMES}${_FX_SKIPPED_NAMES:+ }$(basename "$_fx")"
   elif [ "$_fxrc" != 0 ]; then
-    rc=1
+    echo "❌ $(basename "$_fx") 退出码 ${_fxrc}"; rc=1
   fi
 done
+rm -rf "$_FX_OUT"
 
 # ⛔ 夹具里**不得出现 `exit 0`**（2026-09-21，仍属第 8 项，不新增检查项）。
 #    唯一合法的结尾是 `h_summary`（它按失败数给退出码）。一个提前的 `exit 0`
