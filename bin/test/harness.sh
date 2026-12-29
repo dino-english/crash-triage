@@ -18,6 +18,9 @@ set -uo pipefail
 
 H_PASS=0; H_FAIL=0
 H_ERR_HIT=0
+# ⚠️ 命中记在文件里：夹具几乎都写 `OUT="$(h_run …)"`，h_run 在子 shell 里跑，改变量传不回来——
+#    2026-12-29 前命中只打印一行、夹具照样全绿。
+H_ERR_LOG="$(mktemp)"
 
 # 从脚本文件里抽出一个顶层函数的源码（本仓库风格：函数以列 0 的 `}` 收尾）。
 # ⚠️ 抽出来测**看不见定义顺序**（盲区①）——顺序问题走 check-scripts 第 7 项的静态检查，
@@ -61,14 +64,15 @@ h_run() { # $1=函数名 $2..=参数 → stdout；ERR 命中时 H_ERR_HIT=1
   rc=0
   out="$( { set -euo pipefail
             set -o errtrace
-            trap 'echo "__H_ERR__ rc=$? cmd=$BASH_COMMAND" >&2' ERR
+            # 同时写文件：被测代码常带 2>/dev/null，只写 stderr 会被它一起吞掉
+            trap '_hr=$?; echo "__H_ERR__ rc=$_hr cmd=$BASH_COMMAND" | tee -a "$errf.hit" >&2' ERR
             "$@"
           } 2>"$errf" )" || rc=$?
+  if [ -s "$errf.hit" ]; then cat "$errf.hit" >> "$errf"; fi; rm -f "$errf.hit"
   if grep -q '__H_ERR__' "$errf" 2>/dev/null; then
-    H_ERR_HIT=1
+    H_ERR_HIT=1; echo "$1" >> "$H_ERR_LOG"
     echo "❌ ERR trap 在 $1 内触发（生产里这会发告警卡）：" >&2
     grep '__H_ERR__' "$errf" | head -3 >&2
-    H_FAIL=$((H_FAIL+1))
   fi
   # 非 __H_ERR__ 的 stderr 原样透出，便于看真实报错
   grep -v '__H_ERR__' "$errf" >&2 2>/dev/null || true
@@ -121,6 +125,7 @@ h_assert_rc() { # $1=期望rc $2=函数名 $3..=参数
 }
 
 h_summary() {
+  if [ -s "$H_ERR_LOG" ]; then H_ERR_HIT=1; H_FAIL=$((H_FAIL + $(wc -l < "$H_ERR_LOG"))); fi; rm -f "$H_ERR_LOG"
   echo "  ── 夹具：${H_PASS} 通过，${H_FAIL} 失败$([ "$H_ERR_HIT" = 1 ] && echo "（含 ERR trap 命中）")"
   [ "$H_FAIL" -eq 0 ]
 }

@@ -1018,7 +1018,10 @@ bash 3.2 逐条实测（2026-11-26）：
 
 **防复发**：
 - 允许失败、需要降级的命令替换，写成 `"$(trap - ERR; cmd)"`，父 shell 的赋值也要放在 `||` 或 `if` 里。
-- 夹具必须照抄调用方的形态（`f || _drc=$?`），而且 `h_run` 要在**当前 shell** 里调用。写成 `out="$(h_run …)"` 时，`H_ERR_HIT` 传不回来，「ERR 未触发」那条断言就永远通过（`fn-diag-daily-fail.sh` 初版就这样，是双向测试抓到的）。
+- 夹具必须照抄调用方的形态（`f || _drc=$?`）。
+- `h_run` 现在把命中记进文件，写成 `out="$(h_run …)"`、被测代码带 `2>/dev/null` 时也计入失败（2026-12-29）。此前这两种写法都测不到：命中只打印一行，夹具照样全绿。
+- ⛔ 桩不能替掉出问题的那一层：`bqq` 桩成直接 `return 1` 时测不出它内部的 `$( )`，要用真 `bqq` 配必定失败的 `bq`（`fn-windows.sh` ②b）。
+- ⚠️ 还没处理：`crash-daily.sh`、`crash-weekly.sh` 各 13 处、`lib/owner.sh` 1 处旧的 `bqq` 调用没写 `trap - ERR`（2026-12-29 按写法数的，其中 `owner_enrich` 和 `bqq csv 'SELECT 1'` 实测会触发），单条查询失败仍会多发一张假故障卡。
 
 ### F71 · 大块 JSON 当命令行参数传给 jq——撞 ARG_MAX，查询白付费（2026-11-26，change `crash-tech-diagnostics`）
 

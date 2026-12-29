@@ -683,7 +683,7 @@ sync_ledger() { # $1=doc_id  $2=FATAL现状表文件  $3=表格式(xml|markdown)
   fi
 
   local heading_id nf_heading_id _hrc=0 _nfrc=0
-  heading_id="$(_ledger_heading_id "$doc" "$LEDGER_HEADING_TEXT")" || _hrc=$?
+  heading_id="$(trap - ERR; _ledger_heading_id "$doc" "$LEDGER_HEADING_TEXT")" || _hrc=$?
   if [ "$_hrc" -eq 2 ]; then
     # ⛔ 读取失败 ≠ 标题不存在：不得退回 bootstrap（F62），中止本轮，下次跑批重试
     echo "  ❌ 台账同步中止：定位「${LEDGER_HEADING_TEXT}」时文档读取失败（不是标题不存在），不走 bootstrap，以免整份台账重复 append" >&2
@@ -724,7 +724,7 @@ sync_ledger() { # $1=doc_id  $2=FATAL现状表文件  $3=表格式(xml|markdown)
   # 读者无法一眼看出「有几个致命问题」，而那是台账最主要的用途。
   # ⚠️ 标题不存在时**只警告不中止**：FATAL 表已同步成功，因一张新表让整个同步失败会连带丢掉已成功的那半。
   if [ -n "$nf_file" ] && [ -s "$nf_file" ]; then
-    nf_heading_id="$(_ledger_heading_id "$doc" "$LEDGER_NF_HEADING_TEXT")" || _nfrc=$?
+    nf_heading_id="$(trap - ERR; _ledger_heading_id "$doc" "$LEDGER_NF_HEADING_TEXT")" || _nfrc=$?
     if [ "$_nfrc" -eq 2 ]; then
       echo "  ⚠️ 台账「${LEDGER_NF_HEADING_TEXT}」标题读取失败，本轮跳过这张表（FATAL 现状表已同步，下次跑批重试）" >&2
     elif [ -z "$nf_heading_id" ]; then
