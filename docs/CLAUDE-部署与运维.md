@@ -260,3 +260,20 @@ sqlite3 ~/.hermes/cron/executions.db \
 
 > ⚠️ `hermes cron run <id>` 手工触发**总是打印 `Ran now: failed`**，与实际成败无关——Hermes 后台派发路径只设 `executed=True` 却漏设 `execution_success`（`tools/cronjob_tools.py:1347` vs `hermes_cli/cron.py:476`）。**以 `executions.db` 的 status 和脚本日志为准**，别追这个假故障（2026-08-18 踩过）。
 
+### 补发
+
+维护者叫补发日报 / 周报，这句话就是授权：检查过了直接发，不再要第二次确认（2026-12-29 定）。
+
+1. **能不能补**：日报机上没有跑批在跑；错开整点任务（:05 告警、:20 评论写回），日报约 8～9 分钟。线上代码部署前已经验过，⛔ 不为补发再在维护者的机器上整跑一遍。
+2. **触发**：在日报机上跑，用 Hermes 触发（会留执行记录，并带上发卡要用的 `HERMES_HOME`；⛔ 不能 ssh 直接跑脚本，缺这个变量，lark-cli 报 `not_configured`、发不出卡）：
+
+   ```bash
+   ssh -o BatchMode=yes dino911s-mac-mini 'export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin; CRASH_RESEND=1 hermes cron run 72f0850e6688'
+   ```
+
+   ⚠️ 手工触发的跑批挂在这条 ssh 连接下面（不在网关进程里），放后台任务跑，发完之前不要断开连接。
+   `CRASH_RESEND=1` 是给 `.claude/hooks/guard.py` 看的标记（R4 只放行带标记的日报 / 周报两个 job），脚本不读它。没人叫补发时⛔不要加。
+3. **会发生什么**：群里多一张新卡片（旧卡片还在），当天文档原地覆盖、链接不变，历史按天覆盖不重复。
+4. **核对**：`executions.db` 状态、`health-daily.json`、新日志、群里的卡片、读回文档。
+
+⚠️ **周报原样重跑会丢「新增」**：周报跑完已把 `last-snapshot.json` 换成本周的，再跑就是拿本周比本周。补发周报前先把它换回上周那份（上周跑批的 `snapshot.json`，在 `$STATE/runs/<日期>/L2/<时刻>/`）；找不到就先告诉维护者「新增」会是空的。

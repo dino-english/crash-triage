@@ -33,7 +33,7 @@ cat "$STATE/health-daily.json"   # L1 健康（L2 是 health.json，L0 是 healt
   - R1 跑批期间改 `bin/**`；
   - R2 用默认信号杀跑批；
   - R3 整跑设短超时；
-  - R4 在日报机上做测试（带 /tmp 影子副本也拦）；
+  - R4 在日报机上做测试（带 /tmp 影子副本也拦；用户叫补发时写 `CRASH_RESEND=1 hermes cron run <job id>` 放行）；
   - R5 循环里用 `pgrep -f`。
 
   被拦下就按提示改写，⛔ 不绕过。改规则后跑 `bin/test/fn-claude-guard.sh`（双向测试，`ps` 用桩）。⚠️ 钩子只拦 Claude，人在终端里不经过它；给人的版本写在 README「必须知道的坑」，两边要同步。
@@ -69,6 +69,7 @@ cat "$STATE/health-daily.json"   # L1 健康（L2 是 health.json，L0 是 healt
   ⛔ 不在日报机上跑新代码、不建临时 cron、不往 `~/.hermes/scripts/` 写东西——带 /tmp 影子副本也不行
   （影子跑会让 claude 在生产 `~/.claude/` 写坏凭据、挂住 MCP 进程）。钩子 R4 拦跑批脚本、`hermes cron run`、写 `~/.hermes/scripts/`；
   建临时 cron（`hermes cron create`）钩子不拦（部署注册 L0 要用它），靠这条规则。
+  补发不是测试：用户叫补发日报 / 周报就是授权，直接做，不再要第二次确认，步骤见 docs/CLAUDE-部署与运维.md「补发」。
   做法见 `.claude/skills/crash-report-debug/`「用生产数据在本机验证」。
 - ⛔ **「投递成功」≠「渲染正确」≠「内容写进去了」**：飞书写指令无权限时返回
   `ok:true`/rc=0/`result:"failed"`（F57），只判退出码会打假 ✅；排版类问题只有读回文档才看得见。

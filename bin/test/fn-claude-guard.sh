@@ -31,6 +31,14 @@ block "ssh dino911s-mac-mini 'cd /tmp/x/code; env CRASH_REPORT_STATE_DIR=/tmp/x/
 block "ssh dino911s-mac-mini 'cat > ~/.hermes/scripts/ct-claude-probe.sh <<EOF
 echo hi
 EOF'"
+# 补发例外（2026-12-29）：带标记、且是正式日报 / 周报 job 才放
+allow "ssh dino911s-mac-mini 'export PATH=/opt/homebrew/bin; CRASH_RESEND=1 hermes cron run 72f0850e6688'"
+allow "ssh dino911s-mac-mini 'CRASH_RESEND=1 hermes cron run 6d834f1f6da5'"
+block "ssh dino911s-mac-mini 'CRASH_RESEND=1 hermes cron run 01c4ed7d509e'"
+block "ssh dino911s-mac-mini 'CRASH_RESEND=1 hermes cron run 72f0850e6688-x'"
+block "ssh dino911s-mac-mini 'CRASH_RESEND=1 bash bin/crash-daily.sh'"
+block "ssh dino911s-mac-mini 'CRASH_RESEND=1 hermes cron run 72f0850e6688; bash bin/crash-weekly.sh'"
+block "ssh dino911s-mac-mini 'CRASH_RESEND=1 hermes cron run 72f0850e6688; hermes cron run 6d834f1f6da5'"
 allow "ssh dino911s-mac-mini 'ls ~/.hermes/scripts/; cat ~/.hermes/scripts/diag-hourly.sh'"
 allow "ssh dino911s-mac-mini 'cd ~/gitWorkspace/crash-triage && bash bin/update.sh'"
 allow "ssh dino911s-mac-mini 'grep -n diag bin/crash-daily.sh; env -i HOME=\$HOME /bin/bash ~/.hermes/scripts/diag-hourly.sh'"

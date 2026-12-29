@@ -32,7 +32,7 @@ FACT_CACHE_BASELINE=<跑批前快照> bash bin/test/assert-fact-cache.sh   # 事
 - **只改 SQL、结果应不变**（如加分区下界）：取生产当次审计里的查询参数（`$STATE/audit/daily-<run_id>.events.jsonl` 的 `type=="query"`；⚠️ 只有 L1 记了参数，L2 审计只有 `bq.call` 的 `sql_head` / `sql_sha`，L2 的参数按代码现算），改前 SQL 加 `--maximum_bytes_billed=1` 只读服务端缓存（同账号 24 小时内同文 SQL 才命中，没命中直接报错、不计费），改后 SQL 真跑，逐条比。⚠️ `APPROX_QUANTILES` 和并列行序每次都可能不同，只比样本数与行集合（2026-12-21 同一条 SQL 连跑两次 663 / 664）。
 - **只改发送方式**（如压缩卡片 JSON）：拿生产 `publish/card.json`，抽 `send_card` 原文真发私聊，读回 `raw_card_content` 与按改前方式发的那张逐项比；读回是飞书归一化后的格式，⛔ 不能拿源 JSON 的字符串直接比。
 
-⛔ **测试在本地机做，确认无误后才上生产；生产机只做只读查询**（维护者规则，钩子 R4 拦：在日报机上跑 bin/ 下的跑批脚本、`hermes cron run`、往 `~/.hermes/scripts/` 写文件，带 /tmp 影子副本也拦）。
+⛔ **测试在本地机做，确认无误后才上生产；生产机只做只读查询**（维护者规则，钩子 R4 拦：在日报机上跑 bin/ 下的跑批脚本、`hermes cron run`、往 `~/.hermes/scripts/` 写文件，带 /tmp 影子副本也拦；用户叫补发时例外，见 docs/CLAUDE-部署与运维.md「补发」）。
 开发机自己的 `$STATE` 陈旧，所以要用**生产 STATE 的只读副本**在本机跑：
 
 1. 本机 `pgrep -fl "crash-daily|crash-weekly|diag-hourly"` 确认没在跑批。整跑计费：12-21 生产 L1 78.3 GiB（`INFORMATION_SCHEMA.JOBS`），其中性能查询约 77 GiB；14ad924 加分区下界后 dry-run 估 L1 约 9 GiB、L2 性能段 35 → 6 GiB（推算，12-22 / 12-28 首跑后实测再填）。**超过 20 GB 先报维护者**。
