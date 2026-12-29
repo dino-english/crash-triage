@@ -323,7 +323,11 @@ def share(rec, end):
         rec["shared"] = True
     except LarkError as e: return f"权限没设成 {rec['url']}：{e}"
 
-def note_cell(n): return f"📝 {n['n']} 条 note，最新 {n['date'][5:]}：{n['body'][:60]}{'…' if len(n['body']) > 60 else ''}".replace("|", "\\|").replace("\n", " ")
+def note_cell(n):
+    # 台账直接交 markdown 给飞书，成对的尖括号会被当标签吞掉：先换成 ‹› 再截断（与 render-ledger.sh 的 angle_text 同一写法）
+    b, k = n["body"], 1
+    while k: b, k = re.subn(r"<((?:->|[^<>])*)>", r"‹\1›", b)
+    return f"📝 {n['n']} 条 note，最新 {n['date'][5:]}：{b[:60]}{'…' if len(b) > 60 else ''}".replace("|", "\\|").replace("\n", " ")
 
 def cmd_rewrite(a):
     try: st, broken = load(), 0

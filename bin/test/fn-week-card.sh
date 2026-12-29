@@ -35,7 +35,7 @@ base() {
   WEEK_CHG_TABLE='| 平台 | 变化 | Issue |
 |---|---|---|
 | iOS | 🆕 新增 | 677eb411 |'
-  VERSION_NOTES_MD=""; ADOPT_WOW_PLAIN="环比 iOS 2.2.0：崩溃 2→5"; NOTE_MD="口径：近 7 天"
+  VERSION_NOTES_MD=""; QFAIL_NOTE=""; NO_URGENT="✅ 本周无需开发处理的崩溃"; ADOPT_WOW_PLAIN="环比 iOS 2.2.0：崩溃 2→5"; NOTE_MD="口径：近 7 天"
   WEEK_OWNER_COV="🧭 模块归属覆盖（近 7 天受影响设备）：iOS 2/6 台"
   ADOPT_JSON='[{"plat":"iOS","ver":"2.2.0","sess":"1000","dev":"800","crash":"5","rate":"0.03%","cfree":"99.97%","anr":"—","nf":"282"}]'
   CHART_DRILL='[]'; DRILL_TITLE=""; DRILL_NOTE=""; CHART_P95='[]'

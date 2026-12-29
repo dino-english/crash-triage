@@ -29,7 +29,7 @@ tools: Read, Grep, Glob, Bash
     git status --short; git diff --summary               # ⚠️ 工作树必须干净，权限位要和仓库一致
     hermes cron list                                      # job id、时间、状态
     grep -oE "^(export )?[A-Z_]+=" ~/.local/state/crash-triage/local.env   # 只看键，⛔ 不打印值
-    head -12 ~/.hermes/scripts/{crash-daily,crash-weekly,diag-hourly}.sh   # 只看本仓的三份包装
+    head -12 ~/.hermes/scripts/{crash-daily,crash-weekly,diag-hourly,issue-comments}.sh   # 只看本仓的四份包装
     ls ~/.local/state/crash-triage/'
   # executions.db 只读要用 immutable=1：mode=ro / -readonly 在这个库上打不开（2026-11-26 实测）
   ssh … 'sqlite3 "file:$HOME/.hermes/cron/executions.db?immutable=1" "SELECT job_id,status,claimed_at FROM executions ORDER BY claimed_at DESC LIMIT 9;"'

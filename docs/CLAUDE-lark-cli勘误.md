@@ -49,3 +49,6 @@
 - ⛔ **文件夹的「链接分享」接口改不了，只能在飞书界面点**（2026-12-27 实测，12-24、12-26 在别的仓也撞过）：`PATCH /drive/v2/permissions/<token>/public` 带 `type=folder` 返回 `99992402`，官方文档新旧两版的 `type` 都没有 `folder`（<https://open.feishu.cn/document/server-docs/docs/permission/permission-public/patch-2>）；读可以，用 `drive +permission-get-setting --type folder`。界面点法：打开文件夹 → 分享 → 链接分享 → 组织内可阅读。文件夹里的文档可以逐份用 `drive permission.public patch` 改。
 - **评论不改变文档的 `latest_modify_time`**（2026-12-27 实测）：不能拿修改时间筛「有新评论的文档」，要逐份读评论。
 - **`drive +add-comment --doc` 传裸 token 要另带 `--type`**（2026-12-27 实测），传完整 URL 就不用。
+- ⛔ **以 markdown 写文档时，成对的尖括号会被当标签吞掉**（2026-12-29 核生产台账）：`<empty stack>` 整格空白、`Foo.<init>` 只剩类名，写入照样返回成功。
+  台账直接交 markdown，`render-ledger.sh` 的 `angle_text` 先换成 ‹›；周报、索引走 `md2docx.py`，那边会转义，不受影响。
+- ⚠️ **高亮框的图标不是什么都认**（2026-12-29 建文档读回实测）：⚠️、‼️、🟡 会被静默换成 💡；❗、🔴、🚨、🚧、📢、❌ 保持原样。

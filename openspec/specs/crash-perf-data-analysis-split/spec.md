@@ -23,8 +23,9 @@ L2 的崩溃快照 `snapshot.json` MUST 由纯脚本产出，取数过程 MUST N
 
 #### Scenario: 数据层取数失败必须显式失败
 
-- **WHEN** BigQuery 查询在 iOS 与 Android 两端均未返回任何 issue
-- **THEN** 数据层 MUST 以非零退出码中止
+- **WHEN** 任何一条取 issue 的查询失败或超时，或 iOS 与 Android 两端均未返回任何 issue
+- **THEN** 数据层 MUST 以非零退出码中止，日志写明是哪一条查询
+- **AND** 周报 MUST 发故障卡写明原因，MUST NOT 更新台账和对比基线——把没取到的一端当成空列表，会把那一端的旧 issue 全部写成「消失」
 - **AND** MUST NOT 产出「本周零崩溃」这类看起来正常的报告——把取数故障渲染成业务结论是最坏的错误报告
 
 ### Requirement: 数据层按 issue 跨版本追踪

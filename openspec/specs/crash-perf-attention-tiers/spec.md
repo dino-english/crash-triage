@@ -28,7 +28,7 @@ TBD - created by archiving change crash-report-attention-tiers. Update Purpose a
 #### Scenario: 标题、标签与页脚两份相同
 
 - **WHEN** 渲染日报或周报卡片
-- **THEN** 标题 MUST 为「📊 崩溃日报 / 崩溃周报 · 月-日 时:分 · 判词」，判词是「N 项需开发处理」或「今日 / 本周无需开发处理」
+- **THEN** 标题 MUST 为「📊 崩溃日报 / 崩溃周报 · 月-日 时:分 · 判词」，判词是「N 项需开发处理」、「今日 / 本周无需开发处理」或「数据没取全」
 - **AND** 标题下的标签 MUST 为「🚨 紧急 N」「🛠️ 已修未发版 N」「👀 观察 N」，两份报告用词相同
 - **AND** 页脚 MUST 为「📄 完整报告 · 🗂 崩溃跟踪索引 · 📁 全部报告」
 
@@ -36,11 +36,11 @@ TBD - created by archiving change crash-report-attention-tiers. Update Purpose a
 
 - **WHEN** 本轮至少有一条 🚨
 - **THEN** 卡片标题判词 MUST 写明紧急条数，header 模板 MUST 为红色
-- **AND** 🚨 段 MUST 位于卡片正文最前
+- **AND** 🚨 段 MUST 位于卡片正文最前，只有查询失败的提示可以排在它前面
 
 #### Scenario: 无紧急项
 
-- **WHEN** 本轮 🚨 为空
+- **WHEN** 本轮 🚨 为空，且没有查询失败
 - **THEN** 卡片标题判词 MUST 写「今日无需开发处理」（周报「本周无需开发处理」），标签照样给出三项计数
 - **AND** header 模板：日报「🛠️ 已修未发版」标签 > 0 为橙（与标签同口径）、周报本周有变化为橙，否则为绿
 - **AND** 🚨 段 MUST 写明「本轮无需开发处理的崩溃」，MUST NOT 留空白段落——空段会被读成取数失败
@@ -319,3 +319,26 @@ P0 / P1 条目的 `issue_id` MUST 同时出现在本轮**数据层**快照（与
 - **THEN** MUST 取最近的、至少 3 次事件的时间窗，并写明是哪个窗；都不足 3 次则不出这一行
 - **AND** 某个值占该窗次数不到 40% 时 MUST 写「分散」，MUST NOT 点名
 - **AND** 该窗内只有 1 台设备时 MUST 写明「只有 1 台设备」，MUST NOT 给百分比
+
+### Requirement: 查询失败必须在报告里写明
+
+数据查询失败而报告照常发出时，日报和周报 MUST 写明本轮有几条查询失败，以及受影响的数字可能显示成 0 或「—」。
+
+#### Scenario: 有查询失败
+
+- **WHEN** 本轮至少一条数据查询失败或超时，报告仍能产出
+- **THEN** 卡片和文档 MUST 在正文最前面写明失败的条数，并说明不代表没有问题
+- **AND** 条数 MUST 在全部取数之后统计
+- **AND** MUST NOT 写「指标全部在阈值内」
+- **AND** 没有紧急项时标题判词 MUST 写「数据没取全」、header 为橙色，标题和 🚨 段 MUST NOT 写「无需开发处理」
+- **AND** MUST NOT 另发执行失败的故障卡
+
+#### Scenario: 没有查询失败
+
+- **WHEN** 本轮查询全部成功
+- **THEN** 卡片和文档 MUST NOT 出现这一行
+
+#### Scenario: 数据源整体不可用
+
+- **WHEN** 日报开头的探活查询失败
+- **THEN** MUST 中止并发故障卡，卡上写具体原因

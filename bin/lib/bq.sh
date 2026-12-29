@@ -77,7 +77,8 @@ bqq() { # $1=csv|json  $2=SQL文本 → stdout；超时返回 124，失败返回
   #   BQ_MAX_ROWS：返回行数上限。⛔ `bq query` 默认只返回 **100 行**且不报错——L0 的小时聚合一天上百行，
   #     不设就被静默截断（2026-11-26 回填验收「写入 100 行」两次才发现）。
   #   BQ_DRY_RUN=1：只估扫描字节不执行（大回填执行前先报字节数用），输出是 bq 的一行估算文字。
-  out="$(run_with_timeout "$BQ_TIMEOUT" \
+  # ⛔ 先清 ERR trap：查询失败由调用方降级，不清会在这里先发一张「以退出码 N 终止」的假故障卡（F72）
+  out="$(trap - ERR; run_with_timeout "$BQ_TIMEOUT" \
     bash -c 'exec bq query --use_legacy_sql=false --format="$1" ${3:+--maximum_bytes_billed="$3"} ${4:+--max_rows="$4"} ${5:+--dry_run} < "$2"' \
     _ "$1" "$BQ_SQLTMP" "${BQ_MAX_BYTES:-}" "${BQ_MAX_ROWS:-}" "${BQ_DRY_RUN:-}" 2>>"$BQ_ERRLOG")" || rc=$?
   if [ "$rc" -eq 124 ]; then
@@ -89,6 +90,16 @@ bqq() { # $1=csv|json  $2=SQL文本 → stdout；超时返回 124，失败返回
     "$(printf '%s' "$out" | grep -c . || true)" "$((SECONDS - _t0))" "$rc"
   printf '%s\n' "$out"
   return "$rc"
+}
+
+# 本轮有几条查询失败。读审计流的 bq.call：子进程的查询也在内，`$( )` 里的失败也传得出来。
+# ⛔ 失败的查询多半被当成空列表，数字变成 0 或「—」；报告里不说，就会被读成「没有问题」（F72）。
+bq_fail_note() { # → 一行提示，没有失败时输出空
+  local n
+  [ -s "${AUDIT_FILE:-}" ] || return 0
+  n="$(trap - ERR; jq -rR 'fromjson? | select(.type == "bq.call" and .payload.rc != 0) | 1' "$AUDIT_FILE" 2>/dev/null | grep -c . || true)"
+  [ "${n:-0}" -gt 0 ] || return 0
+  printf '⚠️ 本轮有 %s 条数据查询失败，受影响的数字可能显示成 0 或「—」，不代表没有问题' "$n"
 }
 
 # ── 前后台归一化表达式（change crash-fg-bg-split / crash-issue-drilldown）─────────

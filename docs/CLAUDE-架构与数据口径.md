@@ -9,9 +9,11 @@
 （bash 无类型系统兜底，接口反转只有成本没有强制力）。
 
 ```
-bin/lib/core/{format,verdict,version,cache}.sh   纯函数：格式化 / 阈值判定 / 版本挑选 / 缓存判定
+bin/lib/core/*.sh                          纯函数：format 格式化 / verdict 阈值 / version 版本挑选 / cache 缓存判定 /
+                                           tier 分档 / owner 归属 / fixrelease 发版判定 / diag 技术诊断 / window 三个时间窗
 bin/lib/common.sh                          外壳层共享：step / alert_once / err_stack / on_err / fail
-bin/lib/bq.sh                              外壳层：bqq（bq 查询唯一通道，等价性缓存在此）
+bin/lib/bq.sh                              外壳层：bqq（bq 查询唯一通道，等价性缓存在此）、bq_fail_note（本轮失败几条）
+bin/lib/windows.sh                         外壳层：三个时间窗与 Firebase 控制台数据的取数
 bin/lib.sh                                 编排辅助：run_with_timeout / cleanup_old_runs
 bin/crash-{daily,weekly}.sh                编排（imperative shell）
 ```
@@ -24,9 +26,9 @@ bin/crash-{daily,weekly}.sh                编排（imperative shell）
 - ⛔ **渲染层拆分与表名参数化是刻意的 Non-goal**，不是遗漏：三种渲染共享 `cell()` / `delta_of()` 的判定，
   拆分需要逐段对照，与「零行为变更」的验收目标冲突；表名硬编码 16 处则属于投机抽象（12 个月内不接第三个 app）。
 
-### 跨进程边界：8 个子脚本，一种形状
+### 跨进程边界：12 个子脚本，一种形状
 
-编排层（`crash-daily.sh` / `crash-weekly.sh`）与这 8 个脚本之间是**进程边界**，不是函数调用：
+编排层（`crash-daily.sh` / `crash-weekly.sh`）与这 12 个脚本之间是**进程边界**，不是函数调用：
 
 | 脚本 | 进 | 出 |
 |---|---|---|
@@ -34,6 +36,10 @@ bin/crash-{daily,weekly}.sh                编排（imperative shell）
 | `scan-fix-commits.sh` | argv（STATE / 两个仓库 / 天数） | `fixmap.json` + 退出码 |
 | `fetch-snapshot-bq.sh` | `export` 环境变量 | `snapshot.json` / `issues/*.json` + 退出码 |
 | `fetch-snapshot.sh` | argv + `export`（尤其 `REPOS_ROOT`） | `snapshot.json` / `report.md` / `issues/*.json` + 退出码 |
+| `fetch-issue-states.py` | argv | issue 状态 JSON + 退出码 |
+| `fetch-console-stats.py` | argv（令牌自己向 `gcloud` 要） | 用户口径 crash-free 与 Firebase 标记 JSON（取到一项写一项）+ 退出码 |
+| `fix-release-status.sh` | argv + `export` | 改写 `fixmap.json` + 退出码 |
+| `issue-pages.sh` | argv | 飞书堆栈页、原地换链接的产物文件、`issue-pages.json` + 退出码 |
 | `render-ledger.sh` | argv + `export`（`CRASH_REPORT_ISSUE_STATES`、`CRASH_REPORT_ISSUE_WINDOWS` 两个文件路径） | 台账 markdown（stdout，`\x1e` 分段） |
 | `split-fix-list.py` | stdin | stdout |
 | `md2docx.py` | argv | DocxXML（stdout） |
@@ -437,6 +443,7 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
   ⛔ **读取必须在基准提升之前**——提升后每条的 `last` 都是今天，判定恒为「长期」。
 - **三份产物的 issue 条目一律带 8 位短 id，且 id 本身即直达链接**（同 change）。
   产物生成时写的是 Firebase 控制台链接；**`deliver.sh` 发布前统一换成飞书堆栈页**（change `add-issue-stack-pages`，见下面「issue 堆栈页」），没建成页的保留控制台链接。
+  ⚠️ 例外：24 小时 / 7 天 / 30 天次数上的链接（带 `?&time=<起>:<止>`）一律保留 Firebase，⛔ 不是堆栈页没建成（`bin/issue-pages.py` 的 `URL_RE`）。
   ⚠️ 所以 `NO_DELIVER` / DRY RUN 看到的仍是控制台链接，不是漏换。
   标题不是稳定标识：同一条崩溃在责任帧命名与人工描述之间不可互推，2026-09-01 的一次人工比对
   因此把同一条 issue 判成了两条。⚠️ 链接**按载体给**（change `crash-card-issue-links` 实测订正）：卡片的 markdown 块（段一在此）**可点且不改宽度**，⛔ 表格单元格不渲染链接、写进去只会显示字面 markdown 并撑宽。⛔ 原先「只进文档不进聊天侧」是把**裸 URL** 与 **markdown 链接**混为一谈。
@@ -446,8 +453,8 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 - **跨版本合计数必须给版本构成**：`crash-issues-all.sql` 增版本聚合（`ARRAY_AGG(STRUCT(version,n))`，
   走嵌套结构⛔ 不塞进带分隔符的字符串）。⚠️ 只在跨版本时出括注，单版本时与主数字重复只增噪音。
   ⚠️ `users` 是去重安装数，**跨版本不可相加**，故版本维度只给事件数。
-- **卡片两个 crash-free 并列**：`94.29%(1.5.4) · 99.29%（全版本）`。前者答「新版发得怎么样」，
-  后者答「整体健不健康」。能直接和 Firebase 控制台对的是全版本**用户**口径（12-29 起卡片上有）。
+- **卡片的 crash-free 分两组**（日报 `health_md`，12-29 起）：先是「全版本 crash-free」的用户、会话两行，答「整体健不健康」；
+  下面一行「crash-free（会话）」是判定版本的，答「新版发得怎么样」。能直接和 Firebase 控制台对的是全版本**用户**口径。
   ⚠️ 新版刚放量时最新版比率基于个位数会话，**没有统计意义**——只给它会让读者把小样本值当作整体健康。
 - ⛔ **灰度关联做不了**：实测近 30 天 201 个崩溃事件中 `remote_config_feature_rollouts`
   **一条都没有**（字段存在但恒空）。要用它得先确认客户端是否在用 Remote Config rollouts 并正确上报。
@@ -639,7 +646,7 @@ fixmap 里存的值仍是「修了仍在」——`fix_release_verdict`、L1 告�
 
 | 部件 | 两份报告统一为 | 定义点 |
 | --- | --- | --- |
-| 标题 | `📊 崩溃日报 / 周报 · 月-日 时:分 · N 项需开发处理 / 今日（本周）无需开发处理` | 两个脚本，格式相同 |
+| 标题 | `📊 崩溃日报 / 周报 · 月-日 时:分 · N 项需开发处理 / 今日（本周）无需开发处理`；有查询失败又没有紧急项时写「数据没取全」 | 两个脚本，格式相同 |
 | 标签 | 🚨 紧急 N · 🛠️ 已修未发版 N · 👀 观察 N | 已修未发版 = `fix_progress_md` 的 `n_pend` |
 | 🚨 条目 | 「平台 · 标题」`短 id` → 红色标签 + 理由。标签：规则判定写复发 / 新增 / 回归 / 暴涨 / 持续出现，周报模型判定写 P0 / P1 | 两个脚本的 `tagof` 同一定义 |
 | 次数与台数 | 24 小时 / 7 天 / 30 天，🚨 三窗并排、👀 一列；台账两张表同一列 | `core/window.sh`（见「三个时间窗」） |
@@ -687,7 +694,7 @@ fixmap 里存的值仍是「修了仍在」——`fix_release_verdict`、L1 告�
 没有 Firebase 权限的同事看堆栈和处理记录用。每个 issue 一份飞书文档，收在父目录的「Issue 堆栈」。代码：`bin/issue-pages.sh`（入口、取数）、`bin/issue-pages.py`（渲染、更新、写回）。
 
 - **取哪个事件**：BigQuery 导出表里该 issue 有堆栈的事件优先，然后版本最高、时间最近，只取一个。`errors → exceptions → threads` 依次取第一个有帧的：iOS 非致命只有 `errors`，原生崩溃要看 crashed / blamed 线程。
-- **影响范围**的次数、台数固定是近 7 天、**全部版本**，⛔ 不和日报（只算最新 2 个版本）对数。取数的回看窗口另算：新建时一年，之后只看 8 天有没有新事件。
+- **影响范围**的次数、台数固定是近 7 天、**全部版本**，与日报、周报卡片和台账的 7 天同口径，可以对数，取数时刻不同会差几次。⛔ 不和日报分档理由里的「报告版本 7 天 N 台」对（那个只算报告版本）。取数的回看窗口另算：新建时一年，之后只看 8 天有没有新事件。
 - **不写**用户 ID、设备 ID、操作轨迹、note 的作者账号；邮箱遮成 `<邮箱>`。
 - **note** 走 Crashlytics REST 接口现取，不在导出表里。取不到写「这次没取到」，⛔ 不写成「没有 note」。⛔ issue 不存在时这个接口回 200 空对象，不回 404（2026-12-27 实测），所以 note 为空时另查 issue 本身。
 - **更新**：信息、note、堆栈三段各自比对，变了才换那一段；堆栈只在出现更高版本时换。⛔ 不整份覆盖（F84）。

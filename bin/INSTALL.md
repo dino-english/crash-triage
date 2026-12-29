@@ -11,7 +11,7 @@
 | | L1 每日数据日报 | L2 每周变化播报 |
 |---|---|---|
 | 定时 | 每天 08:30 | 每周一 05:30 |
-| 数据源 | BigQuery（crashlytics / sessions / performance）+ `app_diagnostic`（PostHog Logs） | BigQuery（`fetch-snapshot-bq.sh`）+ git 反查 + `app_diagnostic`（PostHog Logs） |
+| 数据源 | BigQuery（crashlytics / sessions / performance）+ `app_diagnostic`（PostHog Logs）+ Crashlytics 接口（用户口径 crash-free、issue 标记） | BigQuery（`fetch-snapshot-bq.sh`）+ git 反查 + `app_diagnostic`（PostHog Logs）+ Crashlytics 接口（同左） |
 | 用不用模型 | 主口径**不用**（`bq` + `jq` + `lark-cli`）；「MCP 崩溃对照数据」一步经 `claude -p` 调 Firebase MCP，失败只降级（索引页「跟踪中的 issue」缺失） | 数据层**零模型**；分析层 `claude -p`（firebase-crash-triage）写根因分析，失败只降级 |
 | 碰不碰仓库 | 只读 clone（git 反查修复状态） | 只读 clone |
 | 产出 | 群卡片 + 日报 + 索引页（**不含台账**，change `crash-ledger-l2-ownership`） | 周报文档 + 群卡片 + 索引页归档 + **台账同步**（新增性能段、WoW 环比） |
@@ -65,10 +65,10 @@ gcloud --version && bq version && jq --version && lark-cli --version && claude -
 
 ## 3. 三个授权（**必须人在这台机器上操作，agent 的 shell 无 TTY 做不了**）
 
-### 3.1 Google Cloud（L1 查 BigQuery 用）
+### 3.1 Google Cloud（查 BigQuery 和 Crashlytics 用）
 
 ```bash
-gcloud auth login                                  # 弹浏览器，选有 dino-english-497507 权限的账号
+gcloud auth login                                  # 弹浏览器，选有 dino-english-497507 权限的账号（BigQuery 和 Firebase Crashlytics 都要能读）
 gcloud config set project dino-english-497507
 ```
 
@@ -220,6 +220,8 @@ bash "$CRASH_REPORT_ROOT/bin/crash-daily.sh"         # L1（BigQuery 表就绪�
 |---|---|---|---|---|
 | **L1** | 每日数据日报 | **每天 08:30** | `30 8 * * *` | `crash-daily` |
 | **L2** | 每周变化播报 | **每周一 05:30** | `30 5 * * 1` | `crash-weekly` |
+| **L0** | 技术诊断告警 | **每小时 :05** | `5 * * * *` | `diag-hourly` |
+| 堆栈页 | 评论写回 Crashlytics | **每天 9–21 点 :20** | `20 9-21 * * *` | `issue-comments` |
 
 时间是**本机时区**（Asia/Kuala_Lumpur），不是 UTC。改时间：
 
@@ -410,21 +412,13 @@ hermes -z: --toolsets did not contain any valid toolsets.
 
 ## 10. 这套东西不做什么
 
-- **不自动建任务、不自动 @人、不自动提交** —— 报告产出即终点，后续由人决定
-- **不写业务仓库** —— `repos/` 是只读 clone，台账更新由开发者在修复提交时顺手完成
-- **L2 自动档不出根因与修复方案** —— 硬约束。自动生成的方案可能看似合理实则错误，且会被下一轮 `git log --grep` 误判为「已修复」，错误自我强化。因果推断只在人工跑时做
+- **不自动建任务、不自动提交** —— 报告产出即终点，后续由人决定（卡片会 @ 紧急项的模块负责人）
+- **不写业务仓库** —— `repos/` 是只读 clone，修复状态靠反扫提交信息，台账由周报更新
+- **自动分析不当结论用** —— 周报崩溃段可以写根因，但必须标「未经人工复核」；性能段不写根因；台账只收人工结论
 
 ---
 
 ## 11. 待办与已知缺口（截至 2026-08-07）
-
-### 等外部条件
-
-| 项 | 影响 | 备注 |
-|---|---|---|
-| BigQuery `firebase_crashlytics` 未出表 | 崩溃统计暂走 Firebase MCP 的 `topIssues`，**只统计 OPEN issue**——被误关的 issue 即使仍在崩也不显示 | 2026-08-06 11:09 开通，已超 48 小时窗口大半；若明日仍无，需查控制台导出配置 |
-| BigQuery `firebase_sessions` 未出表 | **崩溃率算不出**（缺分母），日报只能报绝对数量 | 同上 |
-| Android 性能表未同步 | 卡片性能项只有 iOS，已标注「（仅 iOS）」 | SDK 已确认接入（`app/build.gradle.kts` 有 plugin + implementation） |
 
 ### 已知限制（非缺陷，不会自行消失）
 

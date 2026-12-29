@@ -74,7 +74,7 @@ cat "$STATE/health-daily.json"   # L1 健康（L2 是 health.json，L0 是 healt
   `ok:true`/rc=0/`result:"failed"`（F57），只判退出码会打假 ✅；排版类问题只有读回文档才看得见。
 - ⛔ **失败必须非零退出**：四个脚本用完成哨兵（末尾 `RUN_COMPLETED=1`，trap 里没看到就 `exit 1`）。⚠️ bash 3.2 下 `set -u` 失败进 EXIT trap 时 `$?` **已经是 0**，保留 `$?` 的写法修不好；任何合法的提前 `exit 0` 都要先置位
 
-### 跨进程边界（8 个子脚本：`export`+argv 进、文件+退出码出）
+### 跨进程边界（12 个子脚本：`export`+argv 进、文件+退出码出）
 
 - ⚠️ **函数不跨进程**——核心层在每个子脚本里各自 source
 - ⚠️ **普通赋值不跨进程，必须 `export`**，⛔ 且子进程有自己的默认值、漏 export 不报错，只会静默走默认值

@@ -116,13 +116,14 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 │   └── dispositions/            ⚠️ 唯一有自动写入者的子目录：L2 收尾落结论存储副本
 │                                （其余仍是人手放的：corrupt-issues-* 是隔离区不是备份）
 ├── logs/                        保留 60 天，**整目录按 mtime 清**（含 bq-stderr-<TS>.log）
+├── audit/                       审计事件流，每次跑批一个 JSONL（查询的表、行数、耗时、退出码都在这里）
 ├── publish/                     每次运行 rm -rf 重建的投递目录
 ├── diag/                        技术诊断（change crash-tech-diagnostics），见下表
 │   ├── hourly.jsonl / beat.jsonl / alerted.json / hits.jsonl / last-*.json（含 last-card-recheck.json）   L0 每小时告警
 │   ├── coverage-posthog.json                                                   L0 的覆盖（coverage.json 是 12-20 前 GA4 的，不再读写）
 │   └── daily.jsonl / daily-beat.jsonl / daily-coverage-posthog.json（daily-coverage.json 同上）   L1 / L2 的日聚合
 ├── path.env                     setup.sh 探测生成（只有 PATH），install.sh / update.sh 每次覆写
-├── local.env                    机器本地配置（CRASH_REPORT_CHAT_ID / CRASH_REPORT_DIAG_ALERT_CHAT_ID / CRASH_REPORT_POSTHOG_API_KEY / CLAUDE_CODE_OAUTH_TOKEN，600），**人手写，脚本永不覆写**
+├── local.env                    机器本地配置（CRASH_REPORT_CHAT_ID / CRASH_REPORT_DIAG_ALERT_CHAT_ID / CRASH_REPORT_POSTHOG_API_KEY / CLAUDE_CODE_OAUTH_TOKEN / CRASH_REPORT_ISSUE_NOTE_WRITE，600），**人手写，脚本永不覆写**
 └── *.json                       基准文件，**保持顶层不动**（见下表）
 ```
 
@@ -137,6 +138,8 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 | `daily-snapshot.json` | issue 生命周期判定基准 + 当日版本集回溯。核心键是 `issue_seen: {"<32位id>": "<末次出现日期>"}`，**数据源是 BigQuery issue id**，随 `HISTORY_KEEP`(90 天) 滚动清理（末次出现早于保留期起点即丢弃）。⚠️ 同文件里的 `ios_ids` / `android_ids` 来自 MCP 且**长期为空数组**，是迁移前的遗留字段，生命周期判定已不读它们。⚠️ 判「上一轮」取 `issue_seen` 里的**最大日期**而非「昨天」——漏跑一天时按「昨天」会把所有 issue 误判成回归。基准为空时**只建基线不标新增**。 |
 | `metrics-history.jsonl` | 天级单日值滚动 **90 天**（`HISTORY_KEEP`，**按版本存储**）；无 `versions` 键的旧口径行读取时自动丢弃并提示 |
 | `perf-history.jsonl` | L2 性能周维度趋势，滚动 **12 周**（`PERF_HISTORY_KEEP`，约一季度）；WoW 对比的基准 |
+| `weekly-metrics.jsonl` | L2 主力版本放量的周环比基准（崩溃侧，没有性能字段） |
+| `issue-seen.json` | 台账生命周期基准（每条 issue 的首次纳入、最近一次出现）。⛔ 丢了无法重算，首次纳入日期会全部变成当天 |
 | `docs.json` | 文档台账：决定覆盖还是新建。带日期后缀的键保留 90 天（`DOC_KEEP_DAYS`），`index` / `ledger` 无日期后缀、永不清理 |
 | `folders.json` | 目录 token 缓存，按 profile 隔离 |
 | `issue-pages.json` | 堆栈页台账：`<平台>\|<32位id>` → 页面链接、各段指纹、已处理的评论。丢了会重建一套页，旧页还能打开但不再更新。自测投私聊时用另一份 `issue-pages-test.json` |

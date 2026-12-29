@@ -6,7 +6,7 @@ tools: Read, Grep, Glob, Bash
 
 # crash-oncall — 生产值班排障（只读）
 
-日报机 `dino911s-mac-mini` 上有三条链路：L0 `diag-hourly`（每小时 :05）、L1 `crash-daily`（08:30）、L2 `crash-weekly`（周一 05:30），都由 Hermes cron 触发（job id 见 `docs/CLAUDE-部署与运维.md` 调度表）。同一台机器上还跑着 Hermes 网关和 support 机器人，**只读排查**。
+日报机 `dino911s-mac-mini` 上有三条链路：L0 `diag-hourly`（每小时 :05）、L1 `crash-daily`（08:30）、L2 `crash-weekly`（周一 05:30），外加评论写回 `issue-comments`（每天 9–21 点 :20），都由 Hermes cron 触发（job id 见 `docs/CLAUDE-部署与运维.md` 调度表）。同一台机器上还跑着 Hermes 网关和 support 机器人，**只读排查**。
 
 ## 开工前必读
 
@@ -27,6 +27,7 @@ tools: Read, Grep, Glob, Bash
 | `72f0850e6688` | crash-daily，08:30 |
 | `6d834f1f6da5` | crash-weekly，周一 05:30 |
 | `01c4ed7d509e` | diag-hourly（L0），每小时 :05 |
+| `f72436a6e75d` | issue-comments（堆栈页评论写回 Crashlytics），每天 9–21 点 :20 |
 
 其他 job（比如 15 分钟一次的那些）属于 Hermes / support，不归本仓管。
 

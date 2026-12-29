@@ -26,4 +26,8 @@ bq/hermes 需先 `. $S/path.env; export PATH`。
    - PostHog（2026-11-27 起；12-20 起是唯一数据源）：`jq -r 'keys | join(" ")' $S/diag/coverage-posthog.json` 应包含今天的 UTC 日；`ok:false` 且日志里是「PostHog：…」时，先查 `local.env` 有没有 `CRASH_REPORT_POSTHOG_API_KEY`、PostHog 接口回了什么（日志里有 HTTP 码和 detail 原文）。
    - 命中记录看 `tail $S/diag/hits.jsonl`（`recheck:true` 是复判上一小时的行，`sent:true` 才是补报发出的）。日报卡片上出现「L0 … 没有运行 / 最近一次失败」那一行时，从这一项开始查。
 6. **issue 状态同步**（L1 / L2 日志里「issue 状态同步：…」那一行）：「已过保留期 N 条」是 Crashlytics 删掉了超过 93 天没事件的老 issue，N 慢慢增加是正常的，不是故障（F76）。「⚠️ 失败 N 条」才要查：日志紧挨着有每条的回包原文。
-7. 失败排查入口：`ls -t $S/logs | head` + `$S/runs/<日期>/L{1,2}/latest/`。
+7. **查询失败与控制台数据**：卡片上出现「⚠️ 本轮有 N 条数据查询失败」时，
+   `jq -c 'select(.type=="bq.call" and .payload.rc!=0)' $A` 看是哪几条，报错原文在 `$S/logs/bq-stderr-<run_id>.log`。
+   用户口径 crash-free 写「本轮没取到」时，在日志里搜「控制台数据没有取全」。
+8. **评论写回**（job id `f72436a6e75d`，每天 9–21 点 :20）：第 1 项的 `executions` 里 status 应为 completed。
+9. 失败排查入口：`ls -t $S/logs | head` + `$S/runs/<日期>/L{1,2}/latest/`。

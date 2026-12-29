@@ -60,7 +60,7 @@ SNAP="$OUT_DIR/snapshot.json"
 . "$ROOT/bin/lib/bq.sh" || { echo "❌ 外壳层缺失：bin/lib/bq.sh" >&2; exit 1; }
 # SQL 占位符替换唯一入口。⚠️ 本脚本原先自己写 sed 替换链，与 L1 共用同两份 SQL——
 # 给那两份 SQL 加新占位符时只改一边，这里就会把 `{{NEW}}` 原样喂给 BigQuery：语法错 →
-# bq_json 按设计返回 `[]` → **台账 NON_FATAL 现状表悄悄清空**。⛔ 不响的那种失败最难发现，
+# 当时 bq_json 返回 `[]` → **台账 NON_FATAL 现状表悄悄清空**。⛔ 不响的那种失败最难发现，
 # 故收口到 q_render（漏传当场失败并指名文件与占位符，change crash-lib-consolidation 3.5）。
 # shellcheck disable=SC1091
 . "$ROOT/bin/lib/query.sh" || { echo "❌ 外壳层缺失：bin/lib/query.sh" >&2; exit 1; }
@@ -76,17 +76,22 @@ bq_init
 #    ⚠️ 任何提前 `exit 0` 的合法路径都必须先置 RUN_COMPLETED=1。
 trap 'rm -f "$BQ_SQLTMP"; [ "${RUN_COMPLETED:-0}" = 1 ] || exit 1' EXIT
 
-bq_json() { # $1=SQL文本 → JSON 数组（失败返回空数组，由调用方判定）
-  # 用变量接住再输出：bqq 失败时 stdout 是一个空行，直接 `bqq || echo '[]'` 会把
-  # 空行混在 [] 前面，破坏「失败输出恰为 []」的契约
+bq_json() { # $1=SQL文本 → JSON 数组；查询失败返回非零
   local out
-  out="$(bqq json "$1")" || { echo '[]'; return 0; }
-  printf '%s\n' "$out"
+  out="$(bqq json "$1")" || return 1
+  printf '%s\n' "${out:-[]}"
+}
+
+# ⛔ 任何一条查询失败都中止，不当成空列表：那一端的旧 issue 会全部写成「✅ 消失」并提升基线，
+#    台账时间线从此是错的，重跑也改不回来。
+need() { # $1=哪一条 $2..=取数函数与参数
+  local what="$1"; shift
+  "$@" || { echo "  ❌ ${what} 查询失败，中止。详见 ${BQ_ERRLOG}" >&2; exit 1; }
 }
 
 platform_rows() { # $1=平台键(ios/android) $2=crashlytics表 → JSON 数组
   local sql
-  sql="$(q_render crash-issues-all.sql TABLE="$2" DAYS="$DAYS" LIMIT="$LIMIT")" || return 0
+  sql="$(q_render crash-issues-all.sql TABLE="$2" DAYS="$DAYS" LIMIT="$LIMIT")" || return 1
   bq_json "$sql"
 }
 
@@ -100,7 +105,7 @@ nonfatal_rows() { # $1=平台键 $2=crashlytics表 → JSON 数组
   # 加了会让「上一版修好、这版没复发」的 issue 从现状表凭空消失、时间线断档。
   # ⚠️ 现在把「不过滤」表达成**传空谓词**，而不是先换哨兵再 sed 删整行：
   #    删行一旦因空白字符不匹配而静默失败，查询就变成 `version IN ('')` → 0 行 → 台账清空。
-  sql="$(q_render crash-nonfatal-issues.sql TABLE="$2" DAYS="$DAYS" LIMIT="$NF_LIMIT" VER_FILTER="")" || return 0
+  sql="$(q_render crash-nonfatal-issues.sql TABLE="$2" DAYS="$DAYS" LIMIT="$NF_LIMIT" VER_FILTER="")" || return 1
   bq_json "$sql"
 }
 
@@ -111,7 +116,7 @@ ANR_LIMIT="${CRASH_REPORT_LEDGER_ANR_LIMIT:-50}"
 ANR_MIN_USERS="${CRASH_REPORT_LEDGER_ANR_MIN_USERS:-2}"
 anr_rows() { # $1=平台键 $2=crashlytics表 → JSON 数组（全量，未过阈值）
   local sql
-  sql="$(q_render crash-anr-issues.sql TABLE="$2" DAYS="$DAYS" LIMIT="$ANR_LIMIT")" || return 0
+  sql="$(q_render crash-anr-issues.sql TABLE="$2" DAYS="$DAYS" LIMIT="$ANR_LIMIT")" || return 1
   bq_json "$sql"
 }
 
@@ -119,16 +124,16 @@ IOS_TBL="$PROJECT.firebase_crashlytics.com_prime_dino_english_IOS_REALTIME"
 AND_TBL="$PROJECT.firebase_crashlytics.com_prime_dino_english_ANDROID_REALTIME"
 
 echo "--- L2 数据层：bq 取崩溃 issue（${DAYS}d 窗口，全版本口径）---"
-IOS_RAW="$(platform_rows ios "$IOS_TBL")"
-AND_RAW="$(platform_rows android "$AND_TBL")"
-IOS_NF="$(nonfatal_rows ios "$IOS_TBL")"
-AND_NF="$(nonfatal_rows android "$AND_TBL")"
+IOS_RAW="$(need "iOS 崩溃" platform_rows ios "$IOS_TBL")"
+AND_RAW="$(need "Android 崩溃" platform_rows android "$AND_TBL")"
+IOS_NF="$(need "iOS 非致命" nonfatal_rows ios "$IOS_TBL")"
+AND_NF="$(need "Android 非致命" nonfatal_rows android "$AND_TBL")"
 # ⚠️ ANR 仅 Android——iOS 照样跑，同一份 SQL 双端共用、自然返回 0 行
 # （同 crash-rate.sql 的 affected_users：Android 恒 0 也不分叉）。
-IOS_ANR="$(anr_rows ios "$IOS_TBL")"
-AND_ANR="$(anr_rows android "$AND_TBL")"
+IOS_ANR="$(need "iOS ANR" anr_rows ios "$IOS_TBL")"
+AND_ANR="$(need "Android ANR" anr_rows android "$AND_TBL")"
 
-# 两端都空 = bq 真出了问题（正常情况下至少一端有数据）。这里必须失败，
+# 查询都成功、两端却都空 = 表断更或窗口不对（正常情况下至少一端有数据）。这里必须失败，
 # 否则会把「取数挂了」渲染成「本周零崩溃」——那是最坏的一种错误报告。
 IOS_N="$(printf '%s' "$IOS_RAW" | jq 'length' 2>/dev/null || echo 0)"
 AND_N="$(printf '%s' "$AND_RAW" | jq 'length' 2>/dev/null || echo 0)"

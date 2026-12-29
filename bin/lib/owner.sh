@@ -20,7 +20,7 @@ owner_enrich() {
     ids="$(printf '%s' "$items" | jq -r --arg p "$p" \
       '[.[] | select(.plat == $p) | .id | select(test("^[0-9a-f]{32}$")) | "\"" + . + "\""] | unique | join(",")' 2>/dev/null || true)"
     [ -n "$ids" ] || continue
-    rows="$(bqq json "$(q_render crash-issue-owner-signals.sql TABLE="$tbl" DAYS=30 IDS="$ids" || true)" 2>/dev/null || true)"
+    rows="$(trap - ERR; bqq json "$(q_render crash-issue-owner-signals.sql TABLE="$tbl" DAYS=30 IDS="$ids" || true)" 2>/dev/null || true)"
     [ -n "$rows" ] || rows='[]'
     sig="$(jq -cn --argjson a "$sig" --argjson r "$rows" '$a + ([$r[]? | {key:.issue_id,
              value:{owner:(.owner // ""), symbol:(.symbol // ""), file:(.file // ""), library:(.library // ""), screen:(.screen // "")}}]

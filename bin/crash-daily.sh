@@ -297,7 +297,7 @@ vlist() { printf '"%s"' "$1"; }   # 单版本 → "1.5.4"（多版本形式保�
 q() { # $1=sql文件 $2=表名 $3=起日 $4=止日 $5=版本 → CSV（无表头）
   local _t0=$SECONDS _rc=0 _out
   [ -n "$3" ] && [ -n "$4" ] || { echo "" ; return 0; }
-  _out="$(bqq csv "$(q_render "$1" TABLE="$2" LCD_START="$3" LCD_END="$4" VERSIONS="$(vlist "$5")")" \
+  _out="$(trap - ERR; bqq csv "$(q_render "$1" TABLE="$2" LCD_START="$3" LCD_END="$4" VERSIONS="$(vlist "$5")")" \
     | tail -n +2)" || _rc=$?
   audit query q "$(jq -cn --arg sql "$1" --arg tbl "$2" --arg from "$3" --arg to "$4" --arg ver "$5" \
     --argjson rows "$(printf '%s' "$_out" | grep -c . || true)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
@@ -310,11 +310,11 @@ qc() { # $1=sql文件 $2=crashlytics表 $3=sessions表 $4=窗口天数 $5=版本
   local _t0=$SECONDS _rc=0 _out
   # ⚠️ VER_FILTER 是**整条谓词**（crash-nonfatal-issues.sql 用它）：日报按版本分列故传完整过滤；
   #    台账跨版本追踪传空串。⛔ 多传占位符不是异常——qc 是通用包装，某份 SQL 用不到几个是设计如此。
-  _out="$(bqq json "$(q_render "$1" TABLE="$2" SESSIONS_TABLE="$3" DAYS="$4" \
+  _out="$(trap - ERR; bqq json "$(q_render "$1" TABLE="$2" SESSIONS_TABLE="$3" DAYS="$4" \
                   VERSIONS="$(vlist "$5")" VER_FILTER="AND application.display_version IN ($(vlist "$5"))" \
                   LIMIT="${ISSUE_LIMIT:-20}" FG_NORM="${SQL_FG_NORM}")")" || _rc=$?
   audit query qc "$(jq -cn --arg sql "$1" --arg tbl "$2" --arg days "$4" --arg ver "$5" \
-    --argjson rows "$(printf '%s' "$_out" | jq 'length' 2>/dev/null || echo -1)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
+    --argjson rows "$(printf '%s' "${_out:-[]}" | jq 'length' 2>/dev/null || echo -1)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
     '{fn:"qc",sql:$sql,table:$tbl,days:$days,version:$ver,rows:$rows,secs:$secs,rc:$rc}')"
   [ -n "$_out" ] && printf '%s\n' "$_out"
   return 0
@@ -323,7 +323,7 @@ qc() { # $1=sql文件 $2=crashlytics表 $3=sessions表 $4=窗口天数 $5=版本
 # 与 q()/qc() 的占位符集合不同，单独一个助手，不把 q() 撑成万能函数。
 qdim() { # $1=crash表 $2=sessions表 $3=版本 $4=维度表达式 $5=取几条 → CSV（无表头）
   local _t0=$SECONDS _rc=0 _out
-  _out="$(bqq csv "$(q_render crash-dimensions.sql TABLE="$1" SESSIONS_TABLE="$2" DAYS="$CRASH_DAYS" \
+  _out="$(trap - ERR; bqq csv "$(q_render crash-dimensions.sql TABLE="$1" SESSIONS_TABLE="$2" DAYS="$CRASH_DAYS" \
                  VERSIONS="$(vlist "$3")" DIM="$4" SESS_DIM="$4" LIMIT="$5" MIN_SESSIONS="$DIM_MIN_SESSIONS")" \
                  | tail -n +2)" || _rc=$?
   audit query qdim "$(jq -cn --arg tbl "$1" --arg ver "$3" --arg dim "$4" \
@@ -340,7 +340,7 @@ qdim() { # $1=crash表 $2=sessions表 $3=版本 $4=维度表达式 $5=取几条 
 #      按致命口径出来是空表，而「表里只有一行」与「iOS 很健康」在版面上长得一样）
 qdim_nd() { # $1=crash表 $2=版本 $3=维度表达式 $4=取几条 $5=错误类型白名单 → CSV（无表头）
   local _t0=$SECONDS _rc=0 _out
-  _out="$(bqq csv "$(q_render crash-dimensions-nodenom.sql TABLE="$1" DAYS="$CRASH_DAYS" \
+  _out="$(trap - ERR; bqq csv "$(q_render crash-dimensions-nodenom.sql TABLE="$1" DAYS="$CRASH_DAYS" \
                  VERSIONS="$(vlist "$2")" DIM="$3" LIMIT="$4" ERROR_TYPES="$5")" | tail -n +2)" || _rc=$?
   audit query qdim_nd "$(jq -cn --arg tbl "$1" --arg ver "$2" --arg dim "$3" --arg et "$5" \
     --argjson rows "$(printf '%s' "$_out" | grep -c . || true)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
@@ -350,7 +350,7 @@ qdim_nd() { # $1=crash表 $2=版本 $3=维度表达式 $4=取几条 $5=错误类
 }
 qhours() { # $1=crash表 $2=版本 → CSV（无表头）
   local _t0=$SECONDS _rc=0 _out
-  _out="$(bqq csv "$(q_render crash-hours.sql TABLE="$1" DAYS="$CRASH_DAYS" \
+  _out="$(trap - ERR; bqq csv "$(q_render crash-hours.sql TABLE="$1" DAYS="$CRASH_DAYS" \
                  VERSIONS="$(vlist "$2")")" | tail -n +2)" || _rc=$?
   audit query qhours "$(jq -cn --arg tbl "$1" --arg ver "$2" \
     --argjson rows "$(printf '%s' "$_out" | grep -c . || true)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
@@ -363,7 +363,7 @@ qhours() { # $1=crash表 $2=版本 → CSV（无表头）
 #    q_render 对**多传**不报错（那是通用包装的常态），只对漏传当场失败。
 q1d() { # $1=sql文件 $2=表名 $3=窗口参数（天数 或 YYYY-MM-DD）$4=版本 → 单行 JSON 对象（无数据/超时 → {}）
   local _t0=$SECONDS _rc=0 _out
-  _out="$(bqq json "$(q_render "$1" TABLE="$2" DAYS="$3" DAY="$3" VERSIONS="$(vlist "$4")")" \
+  _out="$(trap - ERR; bqq json "$(q_render "$1" TABLE="$2" DAYS="$3" DAY="$3" VERSIONS="$(vlist "$4")")" \
     | jq -c '.[0] // {}' 2>/dev/null)" || _rc=$?
   [ -n "$_out" ] || _out='{}'
   audit query q1d "$(jq -cn --arg sql "$1" --arg tbl "$2" --arg days "$3" --arg ver "$4" \
@@ -403,7 +403,7 @@ table_exists() { # $1=project.dataset.table → 0=存在 / 1=确证不存在
 # 带上版本过滤会把「新版还没产生数据」误判成「数据源故障」，天天误报（design D6）。
 table_max() { [ -n "$1" ] || { echo ""; return 0; }
   local _t0=$SECONDS _rc=0 _out
-  _out="$(bqq csv "SELECT FORMAT_TIMESTAMP('%Y-%m-%d %H:%M UTC', MAX(event_timestamp)) AS ts FROM \`$1\`" \
+  _out="$(trap - ERR; bqq csv "SELECT FORMAT_TIMESTAMP('%Y-%m-%d %H:%M UTC', MAX(event_timestamp)) AS ts FROM \`$1\`" \
     | tail -n +2 | tail -1)" || _rc=$?
   audit query table_max "$(jq -cn --arg tbl "$1" --arg max "$_out" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
     '{fn:"table_max",table:$tbl,max:$max,secs:$secs,rc:$rc}')"
@@ -426,7 +426,7 @@ table_max() { [ -n "$1" ] || { echo ""; return 0; }
 perf_version_scan() { # $1=perf表 $2=起日 $3=止日(LCD) $4=回看起日 → TSV「版本 窗口内 残日 表内末次有行日」
   [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ] || { echo ""; return 0; }
   local _t0=$SECONDS _rc=0 _out
-  _out="$(bqq csv "SELECT app_display_version AS v,
+  _out="$(trap - ERR; bqq csv "SELECT app_display_version AS v,
       COUNTIF(DATE(event_timestamp) BETWEEN '$2' AND '$3') AS in_win,
       COUNTIF(DATE(event_timestamp) > '$3') AS in_tail,
       MAX(DATE(event_timestamp)) AS last_day
@@ -2211,7 +2211,7 @@ ANR 率　$(hmark "$(cell_color "$val" "$ANR_RATE_RED" "$ANR_RATE_YELLOW" "${val
 qdrill_startup() { # $1=perf表 $2=版本 → TSV「os_major n p95 slow」（无表头）
   local _t0=$SECONDS _rc=0 _out
   [ -n "$1" ] && [ -n "$PERF_WIN_START" ] && [ -n "$PERF_LCD" ] || { printf ''; return 0; }
-  _out="$(bqq csv "$(q_render perf-startup-by-os.sql TABLE="$1" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" \
+  _out="$(trap - ERR; bqq csv "$(q_render perf-startup-by-os.sql TABLE="$1" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" \
             VERSIONS="$(vlist "$2")" SLOW_MS="$START_P95_RED")" | tail -n +2)" || _rc=$?
   audit query qdrill "$(jq -cn --arg tbl "$1" --arg ver "$2" \
     --argjson rows "$(printf '%s' "$_out" | grep -c . || true)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
@@ -2343,6 +2343,9 @@ if [ "$(printf '%s' "$TIERS_JSON" | jq 'length')" -gt 0 ]; then
   echo "  24 小时 / 7 天 / 30 天次数：$(printf '%s' "$TIERS_JSON" | jq -r '[.[] | "\(.id[0:8]) \(.win.brief // "没取到")"] | join(" · ")')"
 fi
 
+# 查询失败的提示：卡片、文档的第一行。⛔ 必须在所有取数之后数（后面只剩「各版本会话量」一条，它自带未同步提示）
+QFAIL_NOTE="$(bq_fail_note)"
+
 # 卡片上的流水线说明：摘要里**除指标灯行之外**的全部（判定回退 / 内部构建 / MCP 与事实层降级 /
 # 发版判定不可得 / 性能停更 / 全版本口径的 issue 变化）。指标灯已在健康度面板逐格着色，⛔ 不再重复成行。
 CARD_NOTES="$(printf '%s\n' "$SUMMARY_MD" | grep -v '^$' \
@@ -2391,8 +2394,11 @@ if [ -n "$DIAG_L0_LINE" ]; then CARD_NOTES="${CARD_NOTES:+$CARD_NOTES
 }${DIAG_L0_LINE}"; fi
 
 if [ "${TIER_N_URGENT:-0}" -gt 0 ]; then HEADER_COLOR="red"; HEADER_VERDICT="${TIER_N_URGENT} 项需开发处理"
+# ⛔ 有查询失败时不写「无需开发处理」：群列表里只看得到标题，崩溃没取到会被读成没有崩溃
+elif [ -n "$QFAIL_NOTE" ]; then HEADER_COLOR="orange"; HEADER_VERDICT="数据没取全"
 elif [ "${FIX_N_PEND_NUM:-0}" -gt 0 ]; then HEADER_COLOR="orange"; HEADER_VERDICT="今日无需开发处理"
 else HEADER_COLOR="green"; HEADER_VERDICT="今日无需开发处理"; fi
+NO_URGENT="✅ 今日无需开发处理的崩溃"; [ -z "$QFAIL_NOTE" ] || NO_URGENT="⚠️ 取到的数据里没有要处理的崩溃"
 HEADER_TITLE="📊 崩溃日报 · ${DAY:5} $TS_HM · ${HEADER_VERDICT}"   # 与周报同一格式（用户 2026-12-21）
 HEADER_SUB="判定版本 iOS ${IOS_ALERT_VER:-—} · Android ${AND_ALERT_VER:-—}"
 SESS_FALLBACK_NOTE=""
@@ -2426,7 +2432,7 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
   --argjson nu "${TIER_N_URGENT:-0}" --argjson nw "${TIER_N_WATCH:-0}" \
   --argjson tiers "$TIERS_JSON" --argjson metric "$TIER_METRIC" \
   --arg hi "$HEALTH_IOS" --arg ha "$HEALTH_AND" --arg hf "$HEALTH_FOOT" \
-  --argjson drill "$DRILL_ELEMS" --arg notes "$CARD_NOTES" --arg wx "$WATCH_EXTRA_TABLE" --arg nm "$NOTE_MD" \
+  --argjson drill "$DRILL_ELEMS" --arg qf "$QFAIL_NOTE" --arg none "$NO_URGENT" --arg notes "$CARD_NOTES" --arg wx "$WATCH_EXTRA_TABLE" --arg nm "$NOTE_MD" \
   --arg tally "$TALLY_MD" --argjson fb "$FIX_BLOCK" --arg npend "${FIX_N_PEND:-0}" "$(issue_card_defs)"'
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
@@ -2465,9 +2471,10 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
                {tag:"text_tag", text:{tag:"plain_text", content:"🛠️ 已修未发版 \($npend)"}, color:"orange"},
                {tag:"text_tag", text:{tag:"plain_text", content:"👀 观察 \($nw)"}, color:"neutral"}]},
      body:{elements:(
-       [{tag:"markdown", content:("**🚨 紧急 · 开发要修**" + (if any($u[]; .win != null) then "　" + g("点次数可打开 Firebase 对应时间窗（要有权限）") else "" end))}]
+       (if $qf == "" then [] else [{tag:"markdown", content:$qf}] end)
+       + [{tag:"markdown", content:("**🚨 紧急 · 开发要修**" + (if any($u[]; .win != null) then "　" + g("点次数可打开 Firebase 对应时间窗（要有权限）") else "" end))}]
        + (if ($u | length) + ($metric | length) == 0
-          then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 今日无需开发处理的崩溃</font>"}]
+          then [{tag:"markdown", content:(if $qf == "" then "<font color=\u0027green\u0027>" + $none + "</font>" else $none end)}]
           else
             # 理由去掉标签已经说过的开头（「复发」「新增 · 」…），避免「「新增」 新增 · …」这种重复
             # 前 $winmax 条给三个窗口并排，之后只给一行次数
@@ -2545,7 +2552,7 @@ TIER_MD_URGENT="$(tier_md_list urgent)"
 _tm="$(printf '%s' "$TIER_METRIC" | jq -r '.[] | "- \(.title) — \(.tag)：\(.why)"' 2>/dev/null || true)"
 [ -n "$_tm" ] && TIER_MD_URGENT="${TIER_MD_URGENT:+$TIER_MD_URGENT
 }$_tm"
-[ -n "$TIER_MD_URGENT" ] || TIER_MD_URGENT="✅ 今日无需开发处理的崩溃"
+[ -n "$TIER_MD_URGENT" ] || TIER_MD_URGENT="$NO_URGENT"
 TIER_MD_WATCH="$(tier_md_list watch)"
 HEALTH_MD_PLAIN="$(printf '%s\n\n%s' "$HEALTH_IOS" "$HEALTH_AND" | sed -e "s|<font color='grey'>||g" -e "s|<font color=[a-z']*>||g" -e 's|</font>||g')"
 # ⛔ 带全角 / `·` 的段落先条件赋值再拼接，禁 ${var:+…}（CLAUDE.md 硬约束：bash 3.2 会把多字节并进变量名）
@@ -2557,7 +2564,9 @@ ${TIER_MD_WATCH}
 "
 CARD="**${HEADER_TITLE}**
 ${HEADER_SUB} · 🚨 紧急 ${TIER_N_URGENT:-0} · 🛠️ 已修未发版 ${FIX_N_PEND:-0} · 👀 观察 ${TIER_N_WATCH:-0}
-
+${QFAIL_NOTE:+
+$QFAIL_NOTE
+}
 **🚨 紧急 · 开发要修**
 ${TIER_MD_URGENT}
 
@@ -2857,6 +2866,7 @@ XC_HILITE="${CRASH_REPORT_XC_HILITE:-light-yellow}" # 最新版列表头
 # ── DocxXML 渲染（文档要颜色只能走 XML；markdown 导入不支持颜色/高亮框）──
 # 复用卡片那套 cell()/delta_of() 的判定与着色，只做标记转换，避免两套阈值逻辑漂移。
 x() { sed -e 's|<font color=\([a-z]*\)>|<span text-color="\1">|g' -e 's|</font>|</span>|g'; }
+xbold() { xesc | sed -E 's/\*\*([^*]+)\*\*/<b>\1<\/b>/g'; }   # 转义后把 **粗体** 换成 <b>：XML 里星号会原样显示
 xesc() { python3 -c "import sys,html; sys.stdout.write(html.escape(sys.stdin.read(), quote=False))"; }
 x_cell()  { cell "$1" "$2" "$3" | x; }
 x_delta() { delta_of "$1" "$2" "$3" "$4" | x; }
@@ -2996,6 +3006,7 @@ REPORT="$STATE/reports/$DAY-daily.md"
 
   # 首屏 = 三档（change crash-report-attention-tiers；spec「首屏只回答单一问题」）。
   # ⛔ 下方「一、汇总」及之后各段一个不少——卡片敢只放要点的前提正是文档保持完备。
+  [ -z "$QFAIL_NOTE" ] || printf '> %s\n\n' "$QFAIL_NOTE"
   printf '## 今日要点\n\n'
   # 与周报同一骨架（用户 2026-12-21）：🚨 → 🔧 → 📋 → 👀
   printf '**🚨 紧急 · 开发要修**\n\n%s\n\n' "$TIER_MD_URGENT"
@@ -3006,7 +3017,7 @@ REPORT="$STATE/reports/$DAY-daily.md"
   printf '> 分档规则：%s\n\n' "🚨 = 复发且近 ${CRASH_DAYS} 天仍有事件 / 新增·回归 ≥${TIER_NEW_MIN} 台 / 长期 ≥${TIER_LONG_MIN} 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥${PERF_REGRESS_PCT}%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。"
 
   printf '## 一、汇总\n\n'
-  printf '%s\n\n' "$STATUS_MD"
+  if [ -n "$QFAIL_NOTE" ] && [ -z "$SUMMARY_MD" ]; then printf '取到的指标没有超阈值\n\n'; else printf '%s\n\n' "$STATUS_MD"; fi
   [ -n "$VERSION_NOTES_MD" ] && printf '%s\n' "$VERSION_NOTES_MD"
   verdict_line ios "iOS" "$IOS_V1" "$IOS_V2"
   verdict_line and "Android" "$AND_V1" "$AND_V2"
@@ -3109,7 +3120,7 @@ REPORT="$STATE/reports/$DAY-daily.md"
     pn="${ps%%:*}"; tbl="${ps##*:}"
     printf '**%s**\n\n' "$pn"
     if [ -z "$tbl" ]; then printf '（sessions 表尚未同步）\n\n'; continue; fi
-    rows="$(bqq csv "$(q_render sessions-by-version.sql TABLE="$tbl" DAYS="$DAYS")" \
+    rows="$(trap - ERR; bqq csv "$(q_render sessions-by-version.sql TABLE="$tbl" DAYS="$DAYS")" \
       | tail -n +2)" || true
     if [ -z "$rows" ]; then printf '（⚠️ 数据未同步）\n\n'; else
       printf '| 版本 | 会话 | 设备 | 最新数据 |\n|---|---|---|---|\n'
@@ -3302,7 +3313,8 @@ tier_xml_paras() { # $1=档(urgent|release|watch)
   [ "$1" = urgent ] && metric="$(printf '%s' "$TIER_METRIC" | jq -r '.[] | "  <p><b>" + (.title | @html) + "</b> — " + (.tag | @html) + "：" + (.why | @html) + "</p>"' 2>/dev/null || true)"
   if [ -z "$items" ] && [ -z "$metric" ]; then
     [ "$1" = urgent ] || return 0
-    printf '<callout emoji="✅" background-color="light-green">\n  <p><b>今日无需开发处理的崩溃</b></p>\n</callout>\n'
+    if [ -n "$QFAIL_NOTE" ]; then emoji="❗"; bg="light-yellow"; else emoji="✅"; bg="light-green"; fi
+    printf '<callout emoji="%s" background-color="%s">\n  <p><b>%s</b></p>\n</callout>\n' "$emoji" "$bg" "${NO_URGENT#* }"
     return 0
   fi
   printf '<callout emoji="%s" background-color="%s">\n  <p><b>%s</b></p>\n' "$emoji" "$bg" "$ttl"
@@ -3358,6 +3370,7 @@ build_report_xml() {
     # 首屏 = 🚨 红 / 🔧 黄 / 👀 蓝三个高亮框（change crash-report-attention-tiers；🔧 取代 ⏳，change crash-report-issue-tally）。
     # ⚠️ 底色只用仓库里实际渲染过的三种（light-red / light-yellow / light-blue）——DocxXML 的颜色名
     #    在 lark-cli 包里查不到清单，用没验证过的名字可能让整份文档建不出来。
+    [ -z "$QFAIL_NOTE" ] || printf '<callout emoji="❗" background-color="light-red" border-color="red">\n  <p><b>%s</b></p>\n</callout>\n' "$(printf '%s' "${QFAIL_NOTE#⚠️ }" | xesc)"
     printf '<h1>今日要点</h1>\n'
     # 与卡片、周报同一骨架（用户 2026-12-21）：🚨 → 🔧 → 📋 → 👀
     tier_xml_paras urgent
@@ -3377,6 +3390,8 @@ build_report_xml() {
       printf '%s\n' "$SUMMARY_MD" | grep -v '^$' | while IFS= read -r line; do
         printf '  <p>%s</p>\n' "$(printf '%s' "$line" | xesc)"
       done
+    elif [ -n "$QFAIL_NOTE" ]; then
+      printf '  <p>取到的指标没有超阈值</p>\n'
     else
       printf '  <p><b>指标无超阈值</b>：崩溃率 / 慢帧 / 冻结 / 启动 P95 / 接口错误率 全部在阈值内</p>\n'
     fi
@@ -3392,16 +3407,17 @@ build_report_xml() {
     if [ -n "$VERSION_NOTES_MD" ]; then
       printf '%b' "$VERSION_NOTES_MD" | sed 's/^- //' | while IFS= read -r _n; do
         [ -n "$_n" ] || continue
-        printf '<p>%s</p>\n' "$(printf '%s' "$_n" | xesc)"
+        printf '<p>%s</p>\n' "$(printf '%s' "$_n" | xbold)"
       done
     fi
-    printf '%s' "$(verdict_line ios "iOS" "$IOS_V1" "$IOS_V2"; verdict_line and "Android" "$AND_V1" "$AND_V2")" \
+    # ⛔ 必须带 \n：命令替换会吃掉末尾换行，read 读不到换行就丢掉最后一行（Android 那行 08-18 起一直没进文档）
+    printf '%s\n' "$(verdict_line ios "iOS" "$IOS_V1" "$IOS_V2"; verdict_line and "Android" "$AND_V1" "$AND_V2")" \
       | sed 's/^- //' | while IFS= read -r line; do
         [ -n "$line" ] || continue
-        printf '<p>%s</p>\n' "$(printf '%s' "$line" | xesc | sed -e 's/⚠️ 变差/<span text-color="red">⚠️ 变差<\/span>/' -e 's/✅ 变好/<span text-color="green">✅ 变好<\/span>/')"
+        printf '<p>%s</p>\n' "$(printf '%s' "$line" | xbold | sed -e 's/⚠️ 变差/<span text-color="red">⚠️ 变差<\/span>/' -e 's/✅ 变好/<span text-color="green">✅ 变好<\/span>/')"
       done
 
-    printf '<p>%s</p>\n' "$(printf '%s' "$CF_ALL_LINE" | xesc | sed -E 's/\*\*([^*]+)\*\*/<b>\1<\/b>/g')"
+    printf '<p>%s</p>\n' "$(printf '%s' "$CF_ALL_LINE" | xbold)"
     printf '<h2>影响多少人</h2>\n'
     sum_impact_rows | awk -F, '{printf "\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"\n",$1,$2,$3,$4,$5,$6}' > "$TMP/sum-impact.csv"
     xml_csv_table "$TMP/sum-impact.csv" '平台,版本,受影响安装,受影响用户,崩溃事件,集中度' '1,2,3,4,5,6'

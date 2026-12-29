@@ -162,7 +162,7 @@ if grep -q 'crash-daily' <<< "$(hermes cron list 2>/dev/null)"; then
   ok "cron 已存在（如需改时间用 hermes cron edit）"
 else
   todo "创建定时任务（确认上面各项都 ✅ 后执行）："
-  echo "     hermes cron create '0 7 * * *'  --name crash-daily  --no-agent --script crash-daily.sh"
+  echo "     hermes cron create '30 8 * * *' --name crash-daily  --no-agent --script crash-daily.sh"
   echo "     hermes cron create '30 5 * * 1' --name crash-weekly --no-agent --script crash-weekly.sh"
 fi
 

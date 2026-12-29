@@ -133,6 +133,11 @@ if [ -n "$SEEN_FILE" ] && [ -s "$SEEN_FILE" ]; then
 fi
 
 # ── 逐平台构建现状表行 ──────────────────────────────────
+# 台账是把 markdown 直接交给飞书的（周报、索引走 md2docx.py，那边会转义），成对的尖括号会被当标签吞掉：
+# `<empty stack>` 整格空白、`<init>` 只剩类名。换成 ‹›，与卡片同一写法。只换成对的，`A -> B` 不动；
+# 里面可以有箭头和转义过的竖线（`Foo<(Int) -> Void>`、`<A\|B>`），⛔ 不跨表格的格子。
+angle_text() { LC_ALL=C sed -E -e ':a' -e 's/<(([^<>|]|->|\\\|)*)>/‹\1›/' -e 'ta'; }
+
 build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=类型(FATAL|ANR，缺省 FATAL)
   # ⚠️ 类型只改**取哪个数组**与「类型」列的取值，处置状态 / 生命周期 / 备注三列的判定
   # 与 FATAL 逐字相同——ANR 走的就是同一套跟踪机制，这正是本 change 的目的。
@@ -213,7 +218,7 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
              elif $p.note != null then $p.note
              else "" end)
     } |
-    "| \(.platform) | \(if $urlpre == "" then .short else "[\(.short)](\($urlpre)\(.full))" end) | \(.title) | \(.type) | \(.first_seen) | \(.disposition) | \(.status_badge) | \(.events) | \(.note) |"
+    "| \(.platform) | \(if $urlpre == "" then .short else "[\(.short)](\($urlpre)\(.full))" end) | \(.title | gsub("\\|"; "\\|")) | \(.type) | \(.first_seen) | \(.disposition) | \(.status_badge) | \(.events) | \(.note) |"
   ' "$SNAPSHOT"
 }
 
@@ -228,7 +233,7 @@ build_rows() { # $1=平台标签(iOS|Android) $2=snapshot key(ios|android) $3=�
   build_rows "iOS" ios ANR
   build_rows "Android" android ANR
 } > /tmp/.render-ledger-table.$$
-TABLE_MD="$(cat /tmp/.render-ledger-table.$$)"
+TABLE_MD="$(angle_text < /tmp/.render-ledger-table.$$)"
 rm -f /tmp/.render-ledger-table.$$
 
 # ── NON_FATAL 现状表 ────────────────────────────────────
@@ -255,7 +260,7 @@ nf_rows() { # $1=平台标签 $2=snapshot key
     ($dispo[.issue_id] // null) as $d |
     (if $dispook == "0" then "⚠️结论存储不可得" else cell($d.disposition) end) as $dcell |
     (if $dispook == "0" then "" else cell($d.note) end) as $ncell |
-    "| \($label) | \(if $urlpre == "" then .issue_id[0:8] else "[\(.issue_id[0:8])](\($urlpre)\(.issue_id))" end) | \(if (.title // "") == "" then "—" else .title end) | \(if (.subtitle // "") == "" then "—" else .subtitle end) | \($win.brief[.issue_id] // "— / \(.n) / —") | \(.users) | \(.latest) | \($dcell) | \($ncell) |"
+    "| \($label) | \(if $urlpre == "" then .issue_id[0:8] else "[\(.issue_id[0:8])](\($urlpre)\(.issue_id))" end) | \(if (.title // "") == "" then "—" else cell(.title) end) | \(if (.subtitle // "") == "" then "—" else cell(.subtitle) end) | \($win.brief[.issue_id] // "— / \(.n) / —") | \(.users) | \(.latest) | \($dcell) | \($ncell) |"
   ' "$SNAPSHOT" 2>/dev/null || true
 }
 NF_N_IOS="$(jq -r '((.nonfatal.ios) // []) | length' "$SNAPSHOT" 2>/dev/null || echo 0)"
@@ -269,7 +274,7 @@ if [ "$NF_N_IOS" != "0" ] || [ "$NF_N_AND" != "0" ]; then
     # ⛔ **只输出表格本身，不带说明文字**：deliver.sh 的 block_replace 替换的是飞书文档里的
     # 单个 <table> 块，把说明一起塞进去会把段落挤进表格位置。说明常驻在文档/LEDGER.md 的
     # 标题下方（静态内容，不参与同步），与 FATAL 现状表同一套做法。
-  })"
+  } | angle_text)"
 fi
 
 # ── 变更时间线：只记录真正的变化（新增/消失/暴涨/反扫命中的状态变更），平稳周不追加 ──
@@ -279,7 +284,7 @@ _id_tok() { # $1=平台键 $2=完整id → 可点的 8 位短 id（无链接时�
   if [ -n "$_u" ]; then printf '[%s](%s)' "${2:0:8}" "$_u"; else printf '`%s`' "${2:0:8}"; fi
 }
 TIMELINE_LINES=""
-add_line() { TIMELINE_LINES="${TIMELINE_LINES}- ${DAY}：$1$([ -n "$REPORT_URL" ] && printf ' · [周报](%s)' "$REPORT_URL")
+add_line() { TIMELINE_LINES="${TIMELINE_LINES}- ${DAY}：$(printf '%s' "$1" | angle_text)$([ -n "$REPORT_URL" ] && printf ' · [周报](%s)' "$REPORT_URL")
 "; }
 
 # ⚠️ 每条带 8 位 issue id（change crash-report-issue-identity）：标题不是稳定标识——

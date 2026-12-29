@@ -26,7 +26,7 @@ BigQuery（Firebase 导出）        PostHog Logs（app_diagnostic 埋点）    
   performance                           │                                   │
         │                               │                                   │
         └──────────────┬────────────────┴───────────────────────────────────┘
-                       ▼
+                       ▼                  另有 Firebase Crashlytics 接口：用户口径 crash-free、标记（取不到只少这两项）
         bin/sql/*.sql  ── bq query ──▶  crash-daily.sh / crash-weekly.sh / diag-hourly.sh
                                           │  取数 → 判定（阈值红绿灯）→ 渲染
                                           ▼
@@ -62,6 +62,7 @@ BigQuery（Firebase 导出）        PostHog Logs（app_diagnostic 埋点）    
 - macOS 自带的 `/bin/bash`（3.2）。生产就是用它跑的，脚本按 3.2 写，别用 bash 4+ 的语法。
 - `jq`、`git`、`python3`、`node`；`bq`（Google Cloud SDK）；`lark-cli`（`npm -g` 安装）；`claude`（只有周报分析层和日报的一个对照步骤用到，没有也能跑，那一步会降级）。
 - **BigQuery 读权限**：项目 `dino-english-497507` 里 Firebase 导出的数据集。`gcloud auth login` 用自己的账号。
+- **Crashlytics 读权限**：同一个 gcloud 账号还要能在 Firebase 控制台看这个项目的 Crashlytics，日报、周报用它取全版本用户口径的 crash-free。没有的话那一栏一直写「本轮没取到」，其他内容不受影响。
 - **飞书机器人身份**：`lark-cli` 的 `crash-triage` profile（应用信息见 `bin/INSTALL.md` §12），用来建文档、发卡片。
 - 本机配置 `$STATE/local.env`（不入库，手写）：至少写 `export CRASH_REPORT_CHAT_ID="ou_…"`，**开发机填你自己的私聊 open_id，只有日报机填正式群**。模板见 `bin/local.env.example`。
 

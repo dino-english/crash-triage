@@ -65,7 +65,7 @@
 - **THEN** 受影响安装数 MUST 与「事件数 / 会话数」并列呈现（如 `受影响安装 iOS N / Android M`）
 - **AND** MUST NOT 用 `session_id` 或 `user.id` 冒充安装数（Android 无 `user.id`，session 与 installation 是两套 ID）
 
-#### Scenario: 不做 crash-free 用户率
+#### Scenario: crash-free 用户率只取 Firebase 的
 
 - **WHEN** 需要表达用户维度的崩溃率
 - **THEN** MUST 直接取 Firebase 给的全版本 crash-free 用户率，MUST NOT 用 BigQuery 自己算

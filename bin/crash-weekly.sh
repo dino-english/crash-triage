@@ -261,7 +261,8 @@ else
 fi
 
 SNAP_NEW="$OUT_DIR/snapshot.json"
-"$ROOT/bin/fetch-snapshot-bq.sh" "$OUT_DIR" "$FIXMAP_FILE"
+"$ROOT/bin/fetch-snapshot-bq.sh" "$OUT_DIR" "$FIXMAP_FILE" \
+  || fail "崩溃 issue 没取全（哪一条查询见日志），已中止：接着跑会把没取到的 issue 在台账里写成「消失」。重跑即可"
 # 数据层失败 = 真失败：没有快照就没有台账、没有变化摘要，发出去只会是错误信息。
 [ -s "$SNAP_NEW" ] || fail "数据层未产出 snapshot.json"
 jq -e '.ios and .android' "$SNAP_NEW" >/dev/null || fail "快照 JSON 结构不符（缺 ios/android）"
@@ -697,11 +698,11 @@ if command -v bq >/dev/null 2>&1 && bqq csv 'SELECT 1' >/dev/null 2>&1; then
     #    两列（内部构建识别用），本函数在行尾拼「理由」、调用方按 `read -r ver sess dev why` 读——
     #    多出的两列连同理由一起被吸进 why，周报「入选」列渲染成「1493,,窗口主力」（2026-10-05 生产实证）。
     #    ⛔ 走 csv2tsv 再取列，不裸 cut -d,（CLAUDE.md：bq CSV 一律走 csv2tsv）。
-    _all="$(bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS="$WEEK_DAYS" MIN_SESSIONS="$MIN_SESSIONS")" \
+    _all="$(trap - ERR; bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS="$WEEK_DAYS" MIN_SESSIONS="$MIN_SESSIONS")" \
       | tail -n +2 | csv2tsv | awk -F'\t' 'NF>=3{print $1","$2","$3}' | sort -t, -k2,2 -nr || true)"
     [ -n "$_all" ] || return 0
     _top2="$(sed -n 1,2p <<< "$_all")"
-    _d1v="$(bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS=1 MIN_SESSIONS="$MIN_SESSIONS")" \
+    _d1v="$(trap - ERR; bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS=1 MIN_SESSIONS="$MIN_SESSIONS")" \
       | tail -n +2 | csv2tsv | sort -t$'\t' -k2,2 -nr | head -1 | cut -f1 || true)"
     printf '%s\n' "$_top2" | while IFS= read -r _row; do
       [ -n "$_row" ] || continue
@@ -852,7 +853,7 @@ dd_fetch() { # $1=crashlytics表 $2=版本列表(空格分隔) $3=错误类型 �
   for v in $2; do [ -n "$v" ] && vers="${vers:+$vers,}\"$v\""; done
   [ -n "$vers" ] || return 0
   bqq csv "$(q_render crash-issue-drilldown.sql TABLE="$1" DAYS="$WEEK_DAYS" VERSIONS="$vers" \
-      ERROR_TYPES="$3" TOP_N="$DD_TOP_N" FG_NORM="${SQL_FG_NORM}")" | tail -n +2 || true
+      ERROR_TYPES="$3" TOP_N="$DD_TOP_N" FG_NORM="${SQL_FG_NORM}")" | tail -n +2   # ⛔ 不吞退出码：DD_*_OK 靠它区分「没有」和「没取到」
 }
 # 复用 5. 已解析出的主力版本；SQL 自己选 top N（不从快照取 id——快照只有 FATAL，
 # 会让按受影响安装排第一的那个 ANR 整个消失）。bq 不可用时整段降级，不阻塞周报。
@@ -927,9 +928,9 @@ if [ "$ADOPT_OK" = "1" ]; then
 "
       return 0
     fi
-    traces="$(bqq csv "$(q_render perf-traces.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
-    screens="$(bqq csv "$(q_render perf-screens.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
-    net="$(bqq csv "$(q_render perf-network.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
+    traces="$(trap - ERR; bqq csv "$(q_render perf-traces.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
+    screens="$(trap - ERR; bqq csv "$(q_render perf-screens.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
+    net="$(trap - ERR; bqq csv "$(q_render perf-network.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
     # `|| true`：性能表停更时 traces 为空，grep 无匹配返回 1，pipefail 让赋值整体失败，
     # set -e 直接杀掉整跑（同源问题在 L1 是误报告警，见 crash-daily.sh collect_window）。
     p50="$(printf '%s\n' "$traces" | grep '^_app_start,' | cut -d, -f3 | head -1 || true)"
@@ -1705,13 +1706,17 @@ _ucf_ios="$(console_users_pct "$CONSOLE_JSON" ios)"; _ucf_and="$(console_users_p
 CF_ALL_IOS="$(allver_cf_md "$_ucf_ios" "${IOS_CF_ALL:-}" $'\n')"; CF_ALL_AND="$(allver_cf_md "$_ucf_and" "${AND_CF_ALL:-}" $'\n')"
 # 群消息 / 文档用的一行式（同一份数字）
 CF_ALL_LINE="$(allver_cf_line "$WEEK_DAYS" "$_ucf_ios" "${IOS_CF_ALL:-}" "$_ucf_and" "${AND_CF_ALL:-}")"
+# 查询失败的提示：卡片、文档的第一行。⛔ 必须在所有取数之后数
+QFAIL_NOTE="$(bq_fail_note)"
 echo "  全版本 crash-free：iOS 用户 ${_ucf_ios:-—} 会话 ${IOS_CF_ALL:-—} · Android 用户 ${_ucf_and:-—} 会话 ${AND_CF_ALL:-—}"
 # 卡片：三档 + 修复进度 + 本周变化 + 主力版本（change crash-report-attention-tiers，样稿 W2）
 WEEK_N_PEND="$(printf '%s' "$FIX_BLOCK" | jq -r '.pend_tag // "\(.n_pend // 0)"')"   # 标签文本：反扫两端不可用时是「—」
 # 判词与日报同一写法（用户 2026-12-21「两份报告同一骨架」）
 if [ "${WEEK_N_URGENT:-0}" -gt 0 ]; then HEADER_COLOR="red"; WEEK_VERDICT="${WEEK_N_URGENT} 项需开发处理"
+elif [ -n "$QFAIL_NOTE" ]; then HEADER_COLOR="orange"; WEEK_VERDICT="数据没取全"   # 与日报同一写法
 elif [ "$WEEK_STATE" = changed ]; then HEADER_COLOR="orange"; WEEK_VERDICT="本周无需开发处理"
 else HEADER_COLOR="green"; WEEK_VERDICT="本周无需开发处理"; fi
+NO_URGENT="✅ 本周无需开发处理的崩溃"; [ -z "$QFAIL_NOTE" ] || NO_URGENT="⚠️ 取到的数据里没有要处理的崩溃"
 WEEK_SRC_NOTE="模型分析 · 未经人工复核，落地前须验证"
 [ "$WEEK_TIER_SRC" = rule ] && WEEK_SRC_NOTE="⚠️ 分析层优先级不可用（${WEEK_TIER_WHY}）——以下为规则判定"
 [ "$WEEK_TIER_SRC" = model ] && [ -n "$WEEK_TIER_WHY" ] && WEEK_SRC_NOTE="${WEEK_SRC_NOTE}（${WEEK_TIER_WHY}）"
@@ -1768,7 +1773,7 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
   --arg srcn "$WEEK_SRC_NOTE" --arg cc "$WEEK_CHG_COUNTS" --arg ch "$WEEK_CHG_TABLE" --arg vn "$VERSION_NOTES_MD" \
   --arg wow "$ADOPT_WOW_PLAIN" --arg nm "$NOTE_MD" --arg ocov "$WEEK_OWNER_COV" \
   --argjson rows "${ADOPT_JSON:-[]}" --argjson chd "$CHART_DRILL" --arg dt "${DRILL_TITLE:-}" --arg dn "$DRILL_NOTE" \
-  --argjson chp95 "${CHART_P95:-[]}" \
+  --argjson chp95 "${CHART_P95:-[]}" --arg qf "$QFAIL_NOTE" --arg none "$NO_URGENT" \
   --arg tally "$WEEK_TALLY_MD" --argjson fb "$FIX_BLOCK" --arg net "$WEEK_NET_MD" \
   --arg cfi "$CF_ALL_IOS" --arg cfa "$CF_ALL_AND" "$(issue_card_defs)"'
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
@@ -1812,10 +1817,11 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
                {tag:"text_tag", text:{tag:"plain_text", content:"🛠️ 已修未发版 \($npend)"}, color:"orange"},
                {tag:"text_tag", text:{tag:"plain_text", content:"👀 观察 \($nw)"}, color:"neutral"}]},
      body:{elements:(
-       [{tag:"markdown", content:("**🚨 紧急 · 开发要修**　" + g($srcn)
+       (if $qf == "" then [] else [{tag:"markdown", content:$qf}] end)
+       + [{tag:"markdown", content:("**🚨 紧急 · 开发要修**　" + g($srcn)
           + (if any($urg[]; .win != null) then "\n" + g("点次数可打开 Firebase 对应时间窗（要有权限）") else "" end))}]
        + (if ($urg | length) == 0
-          then [{tag:"markdown", content:"<font color=\u0027green\u0027>✅ 本周无需开发处理的崩溃</font>"}]
+          then [{tag:"markdown", content:(if $qf == "" then "<font color=\u0027green\u0027>" + $none + "</font>" else $none end)}]
           # 前 $winmax 条给三个窗口并排，之后只给一行次数（与日报同一做法）
           else [ $urg | to_entries[] | .key as $i | .value
                  | ("**\(pn) · \(ttl)** `\(.id[0:8])`\n" + ptag + rwhy
@@ -1885,7 +1891,7 @@ done
 # 群消息 markdown（message.md）：与卡片同一份数据的文本形态
 WEEK_MD_URGENT="$(printf '%s' "$WEEK_URGENT" | jq -r "$(issue_card_defs)"'.[] | "- \(if (.priority // "") != "" then .priority + " " else "" end)\(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(.why // "")\(if (.action // "") != "" then "；👉 " + .action else "" end)\(if (.fixmark // "") != "" then "（修复状态：" + .fixmark + "）" else "" end)\(if (.owner_mod // "") != "" then "（👤 \(.owner_mod) · \(.owner_src)\(if (.owner_id // "") == "" then " · 负责人未配置" else "" end)）" else "" end)"
   + (if .win == null then "\n  - " + winmiss else (winlines | map("\n  - " + .) | join("")) end)' 2>/dev/null || true)"
-[ -n "$WEEK_MD_URGENT" ] || WEEK_MD_URGENT="✅ 本周无需开发处理的崩溃"
+[ -n "$WEEK_MD_URGENT" ] || WEEK_MD_URGENT="$NO_URGENT"
 # 👀 观察（与日报同一骨架：卡片、群消息、文档首屏都有这一段）
 WEEK_MD_WATCH="$(printf '%s' "$WEEK_WATCH" | jq -r "$(issue_card_defs)"'.[] | "- \(if .plat == "ios" then "iOS" else "Android" end) \(if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end) \((.title // "") | gsub("<"; "‹") | gsub(">"; "›") | if length > 48 then .[0:47] + "…" else . end) — \(((.priority // "") + " " + (.why // "")) | ltrimstr(" "))（次数 24时/7天/30天：\(winbrief)）"' 2>/dev/null || true)"
 # 卡片上灰字的那几段，群消息 / 文档用纯文本（⛔ 与卡片同一份数据，F35：两套渲染各写一份会漂）
@@ -1900,7 +1906,9 @@ WEEK_TALLY_PLAIN="$(printf '%s\n' "$WEEK_TALLY_MD" | _ungrey)"
 MSG="$(cat <<MSG_END
 **📊 崩溃周报 · ${DAY:5} ${TS_HM} · ${WEEK_VERDICT}**
 主力版本 · 近 ${WEEK_DAYS} 天 · 🚨 紧急 ${WEEK_N_URGENT:-0} · 🛠️ 已修未发版 ${WEEK_N_PEND:-0} · 👀 观察 ${WEEK_N_WATCH:-0}
-
+${QFAIL_NOTE:+
+$QFAIL_NOTE
+}
 **🚨 紧急 · 开发要修**（${WEEK_SRC_NOTE}）
 ${WEEK_MD_URGENT}
 
@@ -1963,6 +1971,7 @@ audit diag "技术诊断报错" "$(jq -cn --arg d "$DIAG_W_DAY" --argjson ok "$D
 REPORT="$STATE/reports/$DAY-weekly.md"
 {
   printf '# 崩溃周报 · %s %s\n\n' "$DAY" "$WEEK_TAG"
+  [ -z "$QFAIL_NOTE" ] || printf '> %s\n\n' "$QFAIL_NOTE"   # 紧跟标题、后面空一行：连续的 > 会并成一个框
   printf '> 取数区间 %sd：**%s**\n' "$WEEK_DAYS" "$WIN_FULL"
   printf '> 窗口起点 = 本次跑批时刻 − %s 天（SQL 下界）；终点 = sessions 活表实际取到的最新数据。\n' "$WEEK_DAYS"
   [ -n "$VERSION_NOTES_MD" ] && printf '%s\n' "$VERSION_NOTES_MD"
