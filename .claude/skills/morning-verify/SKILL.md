@@ -6,7 +6,7 @@ description: 生产 cron 跑批后的核验——executions.db、health run_id�
 # 跑批后核验（生产机）
 
 前置：`ssh dino911@dino911s-mac-mini`，`S=~/.local/state/crash-triage`，
-bq/hermes 需先 `. $S/path.env; export PATH`。
+bq/hermes 需先 `. $S/path.env; export PATH="$PATH:$HOME/.local/bin"`。
 
 1. **调度层**：`sqlite3 "file:$HOME/.hermes/cron/executions.db?immutable=1" "SELECT job_id,status,claimed_at,finished_at FROM executions ORDER BY claimed_at DESC LIMIT 8;"`
    ——看 crash-daily / crash-weekly 的 status（⚠️ `hermes cron run` 的 `Ran now: failed` 是假故障，以这里为准）。

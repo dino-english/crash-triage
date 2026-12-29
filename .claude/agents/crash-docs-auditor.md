@@ -24,7 +24,7 @@ tools: Read, Grep, Glob, Bash
 - **代码侧**：文档说「X 读变量 Y」→ `grep -n 'Y' bin/` 确认真的读。文档里的命令 → 只读的就真跑一次（`bash -n`、`--help`、`ls` 路径），会写东西的只核参数，不执行。阈值、数字 → 回到定义它的常量那一行（如 `DIAG_MIN`、`TIER_NEW_MIN`）。
 - **生产侧**（日报机 `dino911s-mac-mini`，只读）：
   ```bash
-  ssh -o BatchMode=yes -o ConnectTimeout=15 dino911s-mac-mini '. ~/.local/state/crash-triage/path.env; export PATH
+  ssh -o BatchMode=yes -o ConnectTimeout=15 dino911s-mac-mini '. ~/.local/state/crash-triage/path.env; export PATH="$PATH:$HOME/.local/bin"
     cd ~/gitWorkspace/crash-triage && git rev-parse --short HEAD
     git status --short; git diff --summary               # ⚠️ 工作树必须干净，权限位要和仓库一致
     hermes cron list                                      # job id、时间、状态

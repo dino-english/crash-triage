@@ -12,8 +12,8 @@ description: 部署到生产机 Mac mini——合入 main、ssh 执行 update.sh
    自检的 ❌ 行就靠这里兜底（2026-08-23 实例：本地漏看的 lint 违规在这里拉响）。
 3. 核验清单：
    - `git rev-parse --short HEAD` = 预期 sha；`/bin/bash bin/check-scripts.sh` 全绿
-   - `stat path.env`：mtime 未被本次动过（setup.sh 缺工具时先退出不写盘）
-   - 工具可达：`. ~/.local/state/crash-triage/path.env; export PATH` 后逐个 `command -v node claude npx bq lark-cli jq`
+   - `path.env`：跑 `update.sh` 前先加载过 PATH，它会被重新探测并覆写，照下一条核；没加载时 setup.sh 缺工具先退出，mtime 不变
+   - 工具可达：`. ~/.local/state/crash-triage/path.env; export PATH="$PATH:$HOME/.local/bin"`（`hermes` 在后一个目录，`path.env` 不含它）后逐个 `command -v node claude npx bq lark-cli jq`
    - cron 在位：同上 PATH 后 `hermes cron list`（**别 head 截断**，crash 四个 job——crash-daily / crash-weekly / diag-hourly / issue-comments——在列表后面）
 
 ## 首次启用 L0 / 技术诊断（change `crash-tech-diagnostics`，⛔ 每一步先问维护者）

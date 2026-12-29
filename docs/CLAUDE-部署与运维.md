@@ -51,7 +51,7 @@ STATE="${CRASH_REPORT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/crash-tri
 ⚠️ **生产机包装脚本与 `install.sh` 模板不一致**（2026-11-26 上线 L0 时发现，是既有情况）：模板生成的 crash-daily / crash-weekly 包装会 `export HERMES_HOME`，生产机现有的那两份没有这一行。整体重跑 `install.sh` 会把这一行补进去，日报 / 周报发卡用的应用身份可能跟着变（有 `HERMES_HOME` 时 lark-cli 用 `~/.lark-cli/hermes/config.json` 的应用「Dino AI Data Assistant」）。⛔ 没核实之前不要在生产机整体跑 `install.sh`；只生成某一个包装时，抽出 `install.sh` 里对应那一段单独执行（L0 就是这么装的，见 `.claude/skills/deploy-prod/`）。
 
 **改调度**：`hermes cron edit <job id> --schedule "<cron 表达式>"`（改完 `hermes cron list` 核对 `Next run`）。
-⚠️ 非交互 ssh 里必须先 `. ~/.local/state/crash-triage/path.env; export PATH`，否则 `hermes` 不在 PATH，
+⚠️ 非交互 ssh 里必须先 `. ~/.local/state/crash-triage/path.env; export PATH="$PATH:$HOME/.local/bin"`，否则 `hermes` 不在 PATH（它在 `~/.local/bin`，`path.env` 只含跑批要用的工具，2026-12-29 部署重写后不再带这个目录），
 `update.sh` 会报「无 hermes cron 任务」——那是假故障，不是真的没注册。
 
 ⚠️ **L1 由 `0 7 * * *` 改为 `30 8 * * *`**（2026-08-27，change `crash-data-completeness` 第 4 组）。

@@ -35,7 +35,7 @@ tools: Read, Grep, Glob, Bash
 
 ```bash
 ssh -o BatchMode=yes -o ConnectTimeout=15 dino911s-mac-mini
-. ~/.local/state/crash-triage/path.env; export PATH CLOUDSDK_PYTHON=/opt/homebrew/bin/python3.14
+. ~/.local/state/crash-triage/path.env; export PATH="$PATH:$HOME/.local/bin" CLOUDSDK_PYTHON=/opt/homebrew/bin/python3.14
 S=~/.local/state/crash-triage
 jq -c . $S/health-daily.json $S/health.json $S/health-diag.json      # 三条链路最后一次的结论
 # ⚠️ 用 immutable=1：mode=ro 在这个库上打不开（WAL 要写 -shm，2026-11-26 实测「unable to open database file」）
