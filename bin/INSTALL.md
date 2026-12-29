@@ -279,7 +279,7 @@ hermes cron edit <job_id> --schedule '30 8 * * *'       # 还原
 
 ### 7.4 ⚠️ 关于 BigQuery 数据延迟（影响 L1 时间选择）
 
-Crashlytics 导出 BigQuery 是**每日批量同步**，官方未承诺具体时点。07:00 本地 = 前一天 23:00 UTC，**不保证昨天的数据一定已经同步完**。
+Crashlytics 导出 BigQuery 是**每日批量同步**，官方未承诺具体时点。L1 跑的 08:30 本地 = 当天 00:30 UTC，**不保证昨天的数据一定已经同步完**。
 
 因此 L1/L2 的卡片与文档都打印**每段的取数区间**（`起 → 止`，双时区）：起点是本次跑批时刻减去窗口天数（SQL 的 `TIMESTAMP_SUB(CURRENT_TIMESTAMP(), …)` 下界），终点是该表实际查到的最新事件时间。**两者之差就是数据滞后**，一眼可见。
 
@@ -292,7 +292,7 @@ Crashlytics 导出 BigQuery 是**每日批量同步**，官方未承诺具体时
 
 ### 7.5 机器休眠的影响
 
-**Hermes cron 错过的触发不会补跑**（与 launchd 的 `StartCalendarInterval` 不同——后者唤醒后会补跑一次）。若 Mac 在 07:00 处于休眠，**当天日报就不会出**。
+**Hermes cron 错过的触发不会补跑**（与 launchd 的 `StartCalendarInterval` 不同——后者唤醒后会补跑一次）。若 Mac 在 08:30 处于休眠，**当天日报就不会出**。
 
 若需要严格准点：在系统设置里关闭休眠，或用 `caffeinate` 保持唤醒；也可改用 `bin/*.plist`（launchd 备选方案，见 §7.6）。
 

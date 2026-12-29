@@ -27,7 +27,9 @@ bq/hermes 需先 `. $S/path.env; export PATH="$PATH:$HOME/.local/bin"`。
    - 命中记录看 `tail $S/diag/hits.jsonl`（`recheck:true` 是复判上一小时的行，`sent:true` 才是补报发出的）。日报卡片上出现「L0 … 没有运行 / 最近一次失败」那一行时，从这一项开始查。
 6. **issue 状态同步**（L1 / L2 日志里「issue 状态同步：…」那一行）：「已过保留期 N 条」是 Crashlytics 删掉了超过 93 天没事件的老 issue，N 慢慢增加是正常的，不是故障（F76）。「⚠️ 失败 N 条」才要查：日志紧挨着有每条的回包原文。
 7. **查询失败与控制台数据**：卡片上出现「⚠️ 本轮有 N 条数据查询失败」时，
-   `jq -c 'select(.type=="bq.call" and .payload.rc!=0)' $A` 看是哪几条，报错原文在 `$S/logs/bq-stderr-<run_id>.log`。
+   `jq -c 'select(.type=="bq.call" and .payload.rc!=0)' $A` 看是哪几条（周报把 `$A` 换成 `$S/audit/weekly-*.jsonl` 最新一份）。
+   报错原文在 `$S/logs/bq-stderr-<run_id>.log`；条数也含子步骤「修复是否已发版」的查询，它的原文在 `$S/runs/<日期>/L{1,2}/<时刻>/fix-release-bq-stderr.log`。
    用户口径 crash-free 写「本轮没取到」时，在日志里搜「控制台数据没有取全」。
-8. **评论写回**（job id `f72436a6e75d`，每天 9–21 点 :20）：第 1 项的 `executions` 里 status 应为 completed。
+8. **评论写回**（job id `f72436a6e75d`，每天 9–21 点 :20，当天第一次是 09:20）：第 1 项只列最近 8 条，会被别的任务占满，单独查：
+   `sqlite3 "file:$HOME/.hermes/cron/executions.db?immutable=1" "SELECT status,claimed_at FROM executions WHERE job_id='f72436a6e75d' ORDER BY claimed_at DESC LIMIT 3;"`，status 应为 completed。
 9. 失败排查入口：`ls -t $S/logs | head` + `$S/runs/<日期>/L{1,2}/latest/`。

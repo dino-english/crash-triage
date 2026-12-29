@@ -138,7 +138,7 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 | `daily-snapshot.json` | issue 生命周期判定基准 + 当日版本集回溯。核心键是 `issue_seen: {"<32位id>": "<末次出现日期>"}`，**数据源是 BigQuery issue id**，随 `HISTORY_KEEP`(90 天) 滚动清理（末次出现早于保留期起点即丢弃）。⚠️ 同文件里的 `ios_ids` / `android_ids` 来自 MCP 且**长期为空数组**，是迁移前的遗留字段，生命周期判定已不读它们。⚠️ 判「上一轮」取 `issue_seen` 里的**最大日期**而非「昨天」——漏跑一天时按「昨天」会把所有 issue 误判成回归。基准为空时**只建基线不标新增**。 |
 | `metrics-history.jsonl` | 天级单日值滚动 **90 天**（`HISTORY_KEEP`，**按版本存储**）；无 `versions` 键的旧口径行读取时自动丢弃并提示 |
 | `perf-history.jsonl` | L2 性能周维度趋势，滚动 **12 周**（`PERF_HISTORY_KEEP`，约一季度）；WoW 对比的基准 |
-| `weekly-metrics.jsonl` | L2 主力版本放量的周环比基准（崩溃侧，没有性能字段） |
+| `weekly-metrics.jsonl` | L2 主力版本崩溃率、crash-free、ANR、非致命的周环比基准（没有会话、设备和性能字段） |
 | `issue-seen.json` | 台账生命周期基准（每条 issue 的首次纳入、最近一次出现）。⛔ 丢了无法重算，首次纳入日期会全部变成当天 |
 | `docs.json` | 文档台账：决定覆盖还是新建。带日期后缀的键保留 90 天（`DOC_KEEP_DAYS`），`index` / `ledger` 无日期后缀、永不清理 |
 | `folders.json` | 目录 token 缓存，按 profile 隔离 |
@@ -249,7 +249,7 @@ FACT_CACHE_BASELINE=<跑批前的 issues 快照目录> bash bin/test/assert-fact
 
 # 运维
 hermes cron list                                # 四个 job（crash-daily / crash-weekly / diag-hourly / issue-comments）的调度 / 上次状态
-hermes cron edit 72f0850e6688 --schedule '0 7 * * *'   # 改时间（这是 crash-daily；job id 见 list 与上方调度表）
+hermes cron edit <job_id> --schedule '<分 时 * * *>'   # 改时间（job id 见 list 与上方调度表；crash-daily 现行 30 8 * * *）
 hermes cron pause <job_id>                      # 停掉
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/crash-triage"
 cat "$STATE/health-daily.json"                  # L1；L2 是 health.json，L0 是 health-diag.json
