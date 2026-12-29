@@ -103,7 +103,7 @@ clone_or_fetch "$AND_REMOTE" "dino-english-android"
 echo "--- 探活 ---"
 # shellcheck disable=SC1091
 . "$STATE/path.env"; export PATH
-npx -y firebase-tools@latest login:list 2>/dev/null | grep -q '@' \
+grep -q '@' <<< "$(npx -y firebase-tools@latest login:list 2>/dev/null)" \
   && echo "  ✅ firebase 已登录" || { echo "  ❌ firebase 未登录，跑 npx -y firebase-tools@latest login"; exit 1; }
 
 echo

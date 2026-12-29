@@ -329,7 +329,7 @@ overwrite_doc() { # $1=本地文件 $2=doc_id（URL 或 token） $3=标题（仅
         --content "@$(basename "$file")" --as "$LARK_AS" --format json 2>&1)"; then
     echo "  ⚠️ 覆盖失败（${name}）：$(printf '%s' "$_owout" | json_only | jq -rc '.error.message // empty' 2>/dev/null || true)" >&2
     # 3380002 = 不存在 / 无权访问，3380003 = 已删除（2026-11-02 对已删文档与伪造 token 实测，fetch 与 overwrite 同码）
-    if printf '%s' "$_owout" | grep -Eq '"code": *338000[23]([^0-9]|$)'; then return 3; fi
+    if grep -Eq '"code": *338000[23]([^0-9]|$)' <<< "$_owout"; then return 3; fi
     return 1
   fi
   if ! _lark_write_ok "$_owout"; then

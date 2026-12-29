@@ -389,7 +389,7 @@ table_exists() { # $1=project.dataset.table → 0=存在 / 1=确证不存在
       audit query table_exists "$(jq -cn --arg t "$1" --argjson a "$attempt" '{fn:"table_exists",table:$t,attempt:$a,verdict:"exists"}')"
       return 0
     fi
-    if printf '%s' "$out" | grep -qi 'not found'; then
+    if grep -qi 'not found' <<< "$out"; then
       audit query table_exists "$(jq -cn --arg t "$1" --argjson a "$attempt" '{fn:"table_exists",table:$t,attempt:$a,verdict:"not_found"}')"
       return 1
     fi
@@ -684,7 +684,7 @@ ver_newest_of() { [ "$1" = ios ] && printf '%s' "$IOS_NEWEST" || printf '%s' "$A
 # ⚠️ 卡片用短角标：6 列下表头也吃宽度，实发验证「iOS 1.5.3 性能兜底」这种长表头会被截。
 #    ⛔ 短到只剩「·性能」是有代价的——它不再自解释，故卡片说明段必须留着那句完整解释。
 perf_only_tag() { # $1=plat $2=版本 → 角标或空
-  if printf '%s\n' "$(ver_newest_of "$1")" | grep -qx -- "$2"; then printf ''; return 0; fi
+  if grep -qx -- "$2" <<< "$(ver_newest_of "$1")"; then printf ''; return 0; fi
   if [ "$CELL_BREVITY" = 1 ]; then printf -- '·性能'; else printf ' 性能兜底'; fi
 }
 # 该版本是不是**内部构建**（未上架）。⛔ 两端判据不同，**不可互换**：
@@ -1031,7 +1031,7 @@ hist_perf_last_day() { # $1=plat $2=版本 → YYYY-MM-DD 或空
 # ⛔ 残日里也没有就不给日期——空口承诺「明天就有」比不说更糟。
 perf_eta_of() { # $1=plat $2=版本 → YYYY-MM-DD 或空
   local tail; [ "$1" = ios ] && tail="$IOS_PERF_TAIL" || tail="$AND_PERF_TAIL"
-  if printf '%s\n' "$tail" | grep -qx -- "$2"; then day_shift "$DAY" 1; else printf ''; fi
+  if grep -qx -- "$2" <<< "$tail"; then day_shift "$DAY" 1; else printf ''; fi
 }
 # 该版本在性能表回看窗内最后一次有行的日期（F49）。⛔ 与 hist_perf_last_day() 的区别是命门所在：
 # 那个读 metrics-history.jsonl，即**流水线自己写过的历史**——版本首次进报告时它必然为空，
@@ -1718,8 +1718,8 @@ ver_tag() { # $1=版本 $2=最新版本列表 $3=主力版本列表
   local isnew=0 istop=0
   # 两个集合完全一致 → 不标
   [ "$(printf '%s\n' "$2" | sort)" = "$(printf '%s\n' "$3" | sort)" ] && { printf ''; return 0; }
-  printf '%s\n' "$2" | grep -qx "$1" && isnew=1
-  printf '%s\n' "$3" | grep -qx "$1" && istop=1
+  grep -qx "$1" <<< "$2" && isnew=1
+  grep -qx "$1" <<< "$3" && istop=1
   if [ "$isnew" = 1 ] && [ "$istop" = 1 ]; then printf '最新·主力'
   elif [ "$isnew" = 1 ]; then printf '最新'
   elif [ "$istop" = 1 ]; then printf '主力'
@@ -2102,8 +2102,8 @@ ver_summary() { # $1=最新版 $2=上一版 $3=版本列 $4=主力版列表 $5=�
     if [ "$v" = "$1" ]; then continue; fi
     if [ -n "$2" ] && [ "$v" = "$2" ]; then continue; fi
     # 主力优先：它在会话量上本来就该有一列，性能只是顺带；反过来标会丢掉更重要的那个理由
-    if printf '%s\n' "${4:-}" | grep -qx -- "$v"; then lbl="主力"
-    elif printf '%s\n' "${5:-}" | grep -qx -- "$v"; then lbl="性能兜底"
+    if grep -qx -- "$v" <<< "${4:-}"; then lbl="主力"
+    elif grep -qx -- "$v" <<< "${5:-}"; then lbl="性能兜底"
     else lbl="补充"; fi
     out="${out}${out:+ · }+${lbl} ${v}"
   done
@@ -2114,7 +2114,7 @@ ver_summary() { # $1=最新版 $2=上一版 $3=版本列 $4=主力版列表 $5=�
 topsess_note() { # $1=主力版本列表 $2=最新版本列表 → 一句话
   local extra t
   [ -n "$1" ] || { printf '会话量 top2：数据不可得'; return 0; }
-  extra="$(printf '%s\n' "$1" | while read -r t; do printf '%s\n' "$2" | grep -qx "$t" || printf '%s ' "$t"; done)"
+  extra="$(printf '%s\n' "$1" | while read -r t; do grep -qx "$t" <<< "$2" || printf '%s ' "$t"; done)"
   printf '会话量 top2：%s' "$(printf '%s' "$1" | tr '\n' ' ' | sed 's/ *$//')"
   if [ -n "$extra" ]; then printf '（其中 %s不在最新版内，已补列）' "$extra"
   else printf '（与最新 %s 版重合，无需补列）' "$VERSION_COUNT"; fi
@@ -2288,7 +2288,7 @@ drill_platform() { # $1=plat键 $2=平台名
     c="$(mv_ "$1" "$v" "perf.$_k")"
     [ "$(traffic_light "$c" "$_r" "$_y")" = red ] && [ -s "$f" ] || continue
     # ⚠️ 赋值里的命令替换失败会触发 ERR trap（发假故障卡）——jq 解析不了就兜成空数组
-    vals="$(csv2tsv < "$f" | sort -t$'\t' -k"$_col","$_col" -gr | head -3 \
+    vals="$(csv2tsv < "$f" | sort -t$'\t' -k"$_col","$_col" -gr | sed -n 1,3p \
       | jq -Rc --argjson col "$_col" 'split("\t") | select(length >= $col and (.[$col-1] | test("^[0-9.]+$")))
           | {k:((.[0] | .[0:24]) + " · " + .[1] + " 次"), v:(.[$col-1] | tonumber)}' | jq -cs '.')" || vals='[]'
     [ "$(printf '%s' "$vals" | jq 'length' 2>/dev/null || echo 0)" -gt 0 ] || continue
@@ -2299,7 +2299,7 @@ drill_platform() { # $1=plat键 $2=平台名
   # 接口错误率 → 接口（perf-network.sql 已取：endpoint,n,p50,p95,errors,err_pct）
   f="$TMP/net-$1-$v.csv"; c="$(mv_ "$1" "$v" perf.net_err)"
   if [ "$DRILL_N" -lt "$CARD_DRILL_MAX" ] && [ "$(traffic_light "$c" "$NET_ERR_RED" "$NET_ERR_YELLOW")" = red ] && [ -s "$f" ]; then
-    vals="$(csv2tsv < "$f" | sort -t$'\t' -k6,6 -gr | head -3 \
+    vals="$(csv2tsv < "$f" | sort -t$'\t' -k6,6 -gr | sed -n 1,3p \
       | jq -Rc 'split("\t") | select(length >= 6 and (.[5] | test("^[0-9.]+$")))
           | {k:((.[0] | sub("^[^/]*dinoenglish\\.ai"; "") | .[0:28]) + " · " + .[1] + " 次"), v:(.[5] | tonumber)}' | jq -cs '.')" || vals='[]'
     if [ "$(printf '%s' "$vals" | jq 'length' 2>/dev/null || echo 0)" -gt 0 ]; then
@@ -2830,7 +2830,7 @@ hours_peak() { # $1=plat $2=版本 → 「14:00 19 次 · 21:00 17 次」
   local f="$TMP/hours-$1-$2.csv"
   [ -s "$f" ] || { printf ''; return 0; }
   awk -F, 'NF>=4 {h[$2]+=$3} END{for(k in h) printf "%s\t%s\n", h[k], k}' "$f" \
-    | sort -rn | head -2 | awk -F'\t' '{printf "%s%s:00 %s 次", (NR>1?" · ":""), $2, $1}'
+    | sort -rn | sed -n 1,2p | awk -F'\t' '{printf "%s%s:00 %s 次", (NR>1?" · ":""), $2, $1}'
 }
 hours_cluster() { # $1=plat $2=版本 → 聚集提示（无则空）
   local f="$TMP/hours-$1-$2.csv"

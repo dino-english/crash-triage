@@ -49,7 +49,7 @@ say "3/7 授权检查（都要浏览器 + TTY，无法自动化）"
 # 直接探 bq 本身：ADC 与 bq 用的凭证不是一套，探 ADC 会在 bq 正常时误报未授权
 bq query --use_legacy_sql=false --format=csv 'SELECT 1' >/dev/null 2>&1 \
   && ok "bq 可查询" || { bad "bq 不可用"; todo "gcloud auth login && gcloud config set project dino-english-497507"; }
-npx -y firebase-tools@latest login:list 2>/dev/null | grep -q '@' \
+grep -q '@' <<< "$(npx -y firebase-tools@latest login:list 2>/dev/null)" \
   && ok "firebase" || { bad "firebase 未登录"; todo "npx firebase-tools login"; }
 if [ -s "$HOME/.lark-cli/hermes/config.json" ]; then
   HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}" lark-cli whoami >/dev/null 2>&1 \
@@ -146,19 +146,19 @@ export CRASH_REPORT_LARK_PROFILE="$PROFILE"
 WRAP
 chmod +x "$w"
 ok "wrapper $w"
-if hermes cron list 2>/dev/null | grep -q 'issue-comments'; then
+if grep -q 'issue-comments' <<< "$(hermes cron list 2>/dev/null)"; then
   ok "issue-comments cron 已存在"
 else
   todo "评论写回 Crashlytics（需维护者同意后再注册；先在 \$STATE/local.env 写 export CRASH_REPORT_ISSUE_NOTE_WRITE=1，不写就只空跑）："
   echo "     hermes cron create '20 9-21 * * *' --name issue-comments --no-agent --script issue-comments.sh"
 fi
-if hermes cron list 2>/dev/null | grep -q 'diag-hourly'; then
+if grep -q 'diag-hourly' <<< "$(hermes cron list 2>/dev/null)"; then
   ok "diag-hourly cron 已存在"
 else
   todo "L0 每小时诊断告警（需维护者同意后再注册；先在 \$STATE/local.env 写投递目标 CRASH_REPORT_DIAG_ALERT_CHAT_ID 和 PostHog key CRASH_REPORT_POSTHOG_API_KEY，缺 key 会每小时失败）："
   echo "     hermes cron create '5 * * * *' --name diag-hourly --no-agent --script diag-hourly.sh"
 fi
-if hermes cron list 2>/dev/null | grep -q 'crash-daily'; then
+if grep -q 'crash-daily' <<< "$(hermes cron list 2>/dev/null)"; then
   ok "cron 已存在（如需改时间用 hermes cron edit）"
 else
   todo "创建定时任务（确认上面各项都 ✅ 后执行）："

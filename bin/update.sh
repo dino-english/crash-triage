@@ -41,7 +41,7 @@ else
   say "变更（$BEFORE → ${AFTER}）"
   git -C "$ROOT" log --oneline "$BEFORE..$AFTER" | head -20
   # SQL 或口径改动值得单独提醒：数字会变，别让人以为是线上出了问题
-  if git -C "$ROOT" diff --name-only "$BEFORE" "$AFTER" | grep -q '^bin/sql/'; then
+  if grep -q '^bin/sql/' <<< "$(git -C "$ROOT" diff --name-only "$BEFORE" "$AFTER")"; then
     echo "  ⚠️ SQL 有变更 —— 指标口径可能变化，明日数值波动先查这里"
   fi
 fi

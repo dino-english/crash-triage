@@ -121,7 +121,7 @@ trap 'on_err' ERR   # 不传 ${LINENO}：bash 3.2 下它不准，位置改由 er
 # ── 1. 凭证探活（端到端真调，不猜状态字符串）──────────
 # 飞书投递已改由 Hermes agent 经 lark-mcp 完成，此处只探 firebase。
 step "凭证探活"
-npx -y firebase-tools@latest login:list 2>/dev/null | grep -q '@' \
+grep -q '@' <<< "$(trap - ERR; npx -y firebase-tools@latest login:list 2>/dev/null)" \
   || fail "firebase 未登录，在本机跑 npx -y firebase-tools@latest login"
 
 # ── 2. 同步只读 clone ─────────────────────────────────
@@ -133,7 +133,7 @@ for r in dino-english-ios dino-english-android; do
   # 只 fetch，不 checkout / reset：REPOS_ROOT 可能指向你正在用的工作仓库，绝不能破坏未提交状态（只读约束）。
   # 对照分支 = 最近有提交的远程分支（过滤 refs/remotes/origin/HEAD——它的 short 形式是裸 "origin"，会拼出 origin/origin，2026-08-06 踩过）
   br="$(git -C "$d" for-each-ref --sort=-committerdate --format='%(refname:short)' refs/remotes/origin/ \
-        | grep -vE '^origin(/HEAD)?$' | head -1 | sed 's|^origin/||')"
+        | grep -vE '^origin(/HEAD)?$' | sed -n '1s|^origin/||p')"
   [ -n "$br" ] || fail "$r 未能确定对照分支"
   echo "  $r → 对照 origin/$br @ $(git -C "$d" rev-parse --short "origin/$br")"
 done
@@ -336,7 +336,7 @@ else
     #    于是落进兜底分支写「未能识别 API 错误码」——而正确动作是「拉起本地代理」，
     #    与「等额度恢复」南辕北辙。与 F29 同源：**猜错原因比不给原因更贵**。
     # ⚠️ 判断放在 `if` 条件位上，grep 无匹配返回 1 不触发 ERR trap（F31 指的是命令位）。
-    if printf '%s' "$_atxt" | grep -q 'ConnectionRefused\|Connection refused'; then
+    if grep -q 'ConnectionRefused\|Connection refused' <<< "$_atxt"; then
       ANALYSIS_SKIP_REASON="模型端点连接被拒（本机代理未运行）"
       ANALYSIS_FIX_HINT="**与额度无关**；检查 ANTHROPIC_BASE_URL 指向的本机代理是否在监听（fetch-snapshot.sh 已尝试自动拉起，仍失败说明拉起也没成功），恢复后重跑本周即可补齐。"
     else
@@ -700,7 +700,7 @@ if command -v bq >/dev/null 2>&1 && bqq csv 'SELECT 1' >/dev/null 2>&1; then
     _all="$(bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS="$WEEK_DAYS" MIN_SESSIONS="$MIN_SESSIONS")" \
       | tail -n +2 | csv2tsv | awk -F'\t' 'NF>=3{print $1","$2","$3}' | sort -t, -k2,2 -nr || true)"
     [ -n "$_all" ] || return 0
-    _top2="$(printf '%s\n' "$_all" | head -2)"
+    _top2="$(sed -n 1,2p <<< "$_all")"
     _d1v="$(bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS=1 MIN_SESSIONS="$MIN_SESSIONS")" \
       | tail -n +2 | csv2tsv | sort -t$'\t' -k2,2 -nr | head -1 | cut -f1 || true)"
     printf '%s\n' "$_top2" | while IFS= read -r _row; do
@@ -709,8 +709,8 @@ if command -v bq >/dev/null 2>&1 && bqq csv 'SELECT 1' >/dev/null 2>&1; then
       else printf '%s,窗口主力\n' "$_row"; fi
     done
     # 当日 top1 不在窗口 top2 内 → 补一行，⚠️ 取它在**窗口**里的会话/设备（同窗不混）
-    if [ -n "$_d1v" ] && ! printf '%s\n' "$_top2" | cut -d, -f1 | grep -qx "$_d1v"; then
-      _row="$(printf '%s\n' "$_all" | awk -F, -v v="$_d1v" '$1==v{print; exit}')"
+    if [ -n "$_d1v" ] && ! grep -qx "$_d1v" <<< "$(cut -d, -f1 <<< "$_top2")"; then
+      _row="$(awk -F, -v v="$_d1v" '$1==v{print; exit}' <<< "$_all")"
       [ -n "$_row" ] && printf '%s,当日主力\n' "$_row"
     fi
     return 0
@@ -936,9 +936,9 @@ if [ "$ADOPT_OK" = "1" ]; then
     p95="$(printf '%s\n' "$traces" | grep '^_app_start,' | cut -d, -f4 | head -1 || true)"
     # 样本数（perf-traces.sql 第 2 列）：写进历史，供卡片 P95 趋势图做样本闸门（Q4）
     p_n="$(printf '%s\n' "$traces" | grep '^_app_start,' | cut -d, -f2 | head -1 || true)"
-    wscreen="$(printf '%s\n' "$screens" | head -1 | cut -d, -f1)"
-    wslow="$(printf '%s\n' "$screens" | head -1 | cut -d, -f3)"
-    frozen="$(printf '%s\n' "$screens" | head -1 | cut -d, -f4)"
+    wscreen="$(sed -n 1p <<< "$screens" | cut -d, -f1)"
+    wslow="$(sed -n 1p <<< "$screens" | cut -d, -f3)"
+    frozen="$(sed -n 1p <<< "$screens" | cut -d, -f4)"
     # csv2tsv：NETWORK_REQUEST 的 event_name 是 URL，可能含逗号（见 csv2tsv 处注释）
     neterr="$(printf '%s\n' "$net" | csv2tsv | awk -F'\t' '{e+=$5; n+=$2} END{if(n>0) printf "%.2f", e/n*100}')"
     # 三态缺数判定（design 缺数三态，简化为周报够用的两态）：表不存在/查询失败 → 空值走「⚠️ 数据未同步」；
@@ -1275,7 +1275,7 @@ ANR 仅 Android（iOS 系统层无此概念）；ANR 率与崩溃率同分母，
 # 空单元格会被读成「渲染坏了」，而绝大多数情形本来就是窗口主力。
 adopt_reason() { # $1=平台 $2=版本 → stdout: 入选理由
   local _r
-  _r="$(printf '%s' "$ADOPT_REASONS" | awk -F'\t' -v p="$1" -v v="$2" '$1==p && $2==v {print $3; exit}')"
+  _r="$(awk -F'\t' -v p="$1" -v v="$2" '$1==p && $2==v {print $3; exit}' <<< "$ADOPT_REASONS")"
   printf '%s' "${_r:-窗口主力}"
 }
 

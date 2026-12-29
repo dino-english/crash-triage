@@ -135,7 +135,7 @@ _JQ_BEAT='[ .[] | select(.code == "__beat__") | {h, src: $src, events} ]'
 # 取 PostHog：$@=UTC 日期 YYYYMMDD。一条 HogQL 查最早到最晚那一天（不计费），只把列出的日 upsert 进本地。
 fetch_days_ph() {
   local d lo hi srcs="{}" v="$DIAG_DIR/.phv.$$.json" f="$DIAG_DIR/.ph.$$.json"
-  lo="$(printf '%s\n' "$@" | sort | head -1)"; hi="$(printf '%s\n' "$@" | sort | tail -1)"
+  lo="$(printf '%s\n' "$@" | sort | sed -n 1p)"; hi="$(printf '%s\n' "$@" | sort | tail -1)"
   jq -n --arg a "$(date -u -j -f '%Y%m%d %H%M%S' "$lo 000000" '+%Y-%m-%d %H:%M:%S')" \
         --arg b "$(date -u -j -v+1d -f '%Y%m%d %H%M%S' "$hi 000000" '+%Y-%m-%d %H:%M:%S')" '{t0: $a, t1: $b}' > "$v"
   ph_query diag-hourly.hogql "$v" "$f" || fail "取 PostHog 小时聚合失败（UTC ${lo} ～ ${hi}）"
@@ -306,7 +306,7 @@ deliver_card() {
              --idempotency-key "$key" --as "$LARK_AS" --format json)" || _rc=$?
   # ⛔ 只看退出码会打假 ✅（F57）：以回包里有 message_id 为准
   _mid="$(printf '%s' "$_resp" | jq -r '.. | .message_id? // empty' 2>/dev/null | head -1 || true)"
-  [ "$_rc" -eq 0 ] && [ -n "$_mid" ] || fail "告警卡片发送失败（rc=${_rc}，回包无 message_id）：$(printf '%s' "$_resp" | head -c 300)"
+  [ "$_rc" -eq 0 ] && [ -n "$_mid" ] || fail "告警卡片发送失败（rc=${_rc}，回包无 message_id）：${_resp:0:300}"
   echo "  📣 已发送到 ${DIAG_TO}（message_id=${_mid}）"
 }
 

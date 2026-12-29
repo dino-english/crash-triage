@@ -126,7 +126,7 @@ diag_daily_ensure() {
     [ -n "$need" ] || continue
     # 每一步内仍按「最早缺的一天 ～ 最晚缺的一天」一条查询取，日志写出实际区间
     # shellcheck disable=SC2086
-    from="$(printf '%s\n' $need | head -1)"; to="$(printf '%s\n' $need | tail -1)"
+    from="$(printf '%s\n' $need | sed -n 1p)"; to="$(printf '%s\n' $need | tail -1)"
     echo "  技术诊断：本地日聚合（PostHog）缺 $(printf '%s' "$need" | wc -w | tr -d ' ') 天$([ "$pass" = beat ] && echo 心跳 || true) → 回填 ${from} ～ ${to}"
     diag_daily_fetch_ph "$from" "$to" || return 1
   done

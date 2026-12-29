@@ -54,8 +54,8 @@ version_notes_md() { # $1=iOS 版本集（空白分隔） $2=Android 版本集 �
         case "$plat" in ''|'#'*) continue;; esac
         [ -n "$ver" ] && [ -n "$text" ] || continue
         case "$plat" in
-            ios) printf '%s\n' $1 | grep -qxF "$ver" || continue; pname="iOS";;
-            and) printf '%s\n' $2 | grep -qxF "$ver" || continue; pname="Android";;
+            ios) grep -qxF "$ver" <<< "$(printf '%s\n' $1)" || continue; pname="iOS";;
+            and) grep -qxF "$ver" <<< "$(printf '%s\n' $2)" || continue; pname="Android";;
             *) continue;;
         esac
         total=$((total + 1))

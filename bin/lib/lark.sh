@@ -22,7 +22,8 @@ lk() { # $@=lark-cli 参数（不含 lark-cli 与 --profile）→ stdout/stderr/
     _e="$(cat "$_ef")"
     [ "$_rc" -eq 0 ] && break
     [ -n "$_d" ] || break
-    printf '%s\n%s' "$_o" "$_e" | grep -Eq '"code": *429([^0-9]|$)|"subtype": *"rate_limit"' || break
+    grep -Eq '"code": *429([^0-9]|$)|"subtype": *"rate_limit"' <<< "$_o
+$_e" || break
     echo "  ⏳ 飞书限流（429），${_d}s 后重试：lark-cli $1 $2" >&2
     sleep "$_d"
   done

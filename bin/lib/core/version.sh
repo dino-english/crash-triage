@@ -38,7 +38,8 @@ pick_versions_perf() { # $1=候选版本(一行一个) $2=性能表有数据的�
     if [ -z "$v" ]; then continue; fi
     seen=$((seen + 1))
     if [ "$seen" -gt "$((want + back))" ]; then break; fi
-    if printf '%s\n' "$2" | grep -qx -- "$v"; then
+    # ⛔ 不用 `printf … | grep -q`：grep 一匹配就退出，前面写不完被断管，pipefail 下整条算「没找到」（F86）
+    if grep -qx -- "$v" <<< "$2"; then
       out="${out}${v}
 "
       n=$((n + 1))

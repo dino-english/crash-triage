@@ -137,7 +137,7 @@ allver_crashfree() { # $1=crash表 $2=sessions表 $3=窗口天数 → 「99.28<T
   #    故先替换谓词、再补一个不会被用到的 VERSIONS 值。
   sql="$(q_render crash-rate.sql TABLE="$1" SESSIONS_TABLE="$2" DAYS="$3" VERSIONS="''" \
          | sed -e 's|application.display_version IN (.*)|TRUE|g')"
-  out="$(trap - ERR; bqq csv "$sql" | tail -n +2 | head -1)" || return 0   # 失败只降级；不关 ERR 会先发一张假故障卡（F72）
+  out="$(trap - ERR; bqq csv "$sql" | sed -n 2p)" || return 0   # 失败只降级；不关 ERR 会先发一张假故障卡（F72）
   cs="$(printf '%s' "$out" | cut -d, -f4)"; se="$(printf '%s' "$out" | cut -d, -f2)"
   ev="$(printf '%s' "$out" | cut -d, -f1)"
   { [ -n "$cs" ] && [ -n "$se" ] && [ "$se" != "0" ]; } || { printf ''; return 0; }
