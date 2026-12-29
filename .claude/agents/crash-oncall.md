@@ -49,7 +49,7 @@ ps -axo pid,etime,command | grep -E 'crash-|diag-|fetch-|bq ' | grep -v grep   #
 cd ~/gitWorkspace/crash-triage && git rev-parse --short HEAD && git status --short
 ```
 
-⚠️ `hermes cron run` 手工触发**总是打印 `Ran now: failed`**，与成败无关，以 `executions.db` 和日志为准。并且 ⛔ 不要手工触发，L1 / L2 会发进正式群。
+⚠️ `hermes cron run` 手工触发**可能打印 `Ran now: failed`**，与成败无关，以 `executions.db` 和日志为准。并且 ⛔ 不要手工触发，L1 / L2 会发进正式群。
 
 ## 排查要点
 

@@ -273,7 +273,7 @@ sleep 300 && sqlite3 ~/.hermes/cron/executions.db \
 hermes cron edit <job_id> --schedule '30 8 * * *'       # 还原
 ```
 
-> ⚠️ **不要用 `hermes cron run <id>` 判断成败**：它**总是打印 `Ran now: failed`**，与实际结果无关（Hermes 后台派发路径漏设 `execution_success`，见 `tools/cronjob_tools.py:1347` vs `hermes_cli/cron.py:476`）。以 `executions.db` 的 status 与 `$STATE/logs/` 的脚本日志为准。
+> ⚠️ **不要用 `hermes cron run <id>` 判断成败**：它**可能打印 `Ran now: failed`**，与实际结果无关（Hermes 后台派发路径漏设 `execution_success`，见 `tools/cronjob_tools.py:1347` vs `hermes_cli/cron.py:476`）。以 `executions.db` 的 status 与 `$STATE/logs/` 的脚本日志为准。
 
 **停止**：`hermes cron pause <job_id>`
 
@@ -390,7 +390,7 @@ hermes -z: --toolsets did not contain any valid toolsets.
 |---|---|
 | **cron / launchd 最小 env** | 都不继承登录 shell 的 PATH。`path.env` 由 `setup.sh` 探测生成，**换过 node/brew 路径后必须重跑 `setup.sh`**；投递目标另放人手写的 `local.env`，`setup.sh` 永不覆写它 |
 | **`PYTHONPATH` 会毒死 gcloud/bq** | Hermes 注入的 `PYTHONPATH` 指向其 py3.12 site-packages，而 gcloud 用 3.14 启动 → `apitools` ABI 不匹配、导入即崩，报错却写「gcloud installation corruption，请重装」。**两个入口脚本开头都有 `unset PYTHONPATH`**，生产路径免疫；手工排查时用 `~/.local/bin/{bq,gcloud,gsutil}` wrapper（内含 `env -u PYTHONPATH`） |
-| **`hermes cron run` 的成败提示不可信** | 后台派发路径漏设 `execution_success`，**永远打印 `Ran now: failed`**。以 `executions.db` 的 status + 脚本日志为准 |
+| **`hermes cron run` 的成败提示不可信** | 后台派发路径漏设 `execution_success`，**可能打印 `Ran now: failed`**。以 `executions.db` 的 status + 脚本日志为准 |
 | **`claude -p` 需 `< /dev/null`** | 否则等 stdin 3 秒并打警告 |
 | **`.mcp.json` 按 cwd 加载** | `claude -p` 必须从含该文件的目录执行，或显式传 `--mcp-config` |
 | **`--allowedTools` 禁用前缀通配** | 写 `"mcp__firebase"` 会放行写操作 `update_issue`，已因此误关过线上 issue。必须逐个列只读工具 |

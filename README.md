@@ -129,7 +129,7 @@ bash bin/check-scripts.sh                           # 改完脚本必跑，全�
 
 - **部署**：本地合进 `main` 并推送 → ssh 到日报机，在仓库目录跑 `bash bin/update.sh`，读完整输出 → 核对 `git rev-parse --short HEAD` 和 `hermes cron list`。完整步骤和已知的「看着像故障其实不是」见 `.claude/skills/deploy-prod/SKILL.md`。
 - **部署后第一次跑批**：按 `.claude/skills/morning-verify/SKILL.md` 核对执行记录、健康文件和台账同步。
-- **报告没发 / 收到失败卡**：先看日报机上的 `$STATE/health-*.json` 和 `$STATE/logs/`，再对照 `docs/CLAUDE-失效模式登记.md`。`hermes cron run` 手工触发时总会打印 `Ran now: failed`，与实际成败无关，以日志为准。
+- **报告没发 / 收到失败卡**：先看日报机上的 `$STATE/health-*.json` 和 `$STATE/logs/`，再对照 `docs/CLAUDE-失效模式登记.md`。`hermes cron run` 手工触发时可能打印 `Ran now: failed`，与实际成败无关，以日志为准。
 
 ## 10. 文档地图
 

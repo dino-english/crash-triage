@@ -43,7 +43,7 @@ cat "$STATE/health-daily.json"   # L1 健康（L2 是 health.json，L0 是 healt
 - ⛔ **终止跑批用 `kill -9`**：默认信号会被 ERR trap 捕获，发一张假故障告警卡
 - ⚠️ **整跑要 5 分钟以上，别设短超时**——进程被信号杀掉会触发 ERR trap，把「被杀」当故障告警发进群
 - ⚠️ DRY_RUN 打完卡片预览就 exit 0，**跑不到 build_index / manifest**——验索引页用 NO_DELIVER
-- ⚠️ `hermes cron run` 手工触发**总打印 `Ran now: failed`**，与成败无关——以 executions.db 与脚本日志为准
+- ⚠️ `hermes cron run` 手工触发**可能打印 `Ran now: failed`**，与成败无关——以 executions.db 与脚本日志为准
 - ⚠️ 活数据上 diff 永远不为空——等价性验收用 `CRASH_REPORT_BQ_CACHE` 冻结数据，**生产禁用**
 - ⚠️ L2 基线提升在 NO_DELIVER 闸门**之前**——「跑两次对比产物」在 L2 不成立，测试前先备份 `last-snapshot.json`（或用 `bin/test/baseline.sh`，它自动备份还原）
 - ⛔ `check-scripts.sh` 是**十项**检查；⚠️ 必须**递归**扫 `bin/**/*.sh`（只扫顶层时 lib/test 完全不受检）
