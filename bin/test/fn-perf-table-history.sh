@@ -13,7 +13,8 @@
 ROOT="${CRASH_REPORT_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 . "$ROOT/bin/test/harness.sh"
 
-h_load "$ROOT/bin/crash-daily.sh" state_text_perf perf_last_day_of perf_eta_of hist_perf_last_day state_text
+h_load "$ROOT/bin/crash-daily.sh" state_text_perf perf_last_day_of perf_eta_of hist_perf_last_day
+h_load "$ROOT/bin/lib/health.sh" state_text
 . "$ROOT/bin/lib/core/format.sh"   # day_shift 在核心层，不在 crash-daily.sh 里
 
 # ⚠️ perf_eta_of 内部要 day_shift "$DAY" 1——夹具漏设 $DAY 时 set -u 直接触发 ERR trap

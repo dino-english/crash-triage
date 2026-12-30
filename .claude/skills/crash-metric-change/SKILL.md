@@ -10,7 +10,7 @@ description: 改 crash-triage 任何指标数字 / 阈值 / 口径前的强制�
 1. **改数字前必读** docs/CLAUDE-架构与数据口径.md 的「数据口径」「版本口径」「阈值与告警」三节——多数「看起来不对的数字」是刻意取舍，都有实测反例。
 2. **两套口径分离存储不可混比**：滚动窗口展示值 vs 天级单日值（`*_1d`，供 DoD/WoW），混入 `metrics-history.jsonl` 会让 90 天趋势断裂。
 3. ⛔ `error_type` 三类（FATAL / ANR / NON_FATAL），**不要用 `is_fatal` 过滤**——ANR 与 NON_FATAL 会整体不可见。崩溃次数/率/受影响安装保持 FATAL 口径不变。
-4. **阈值常量集中在 `crash-daily.sh` 顶部**；判定统一走 `traffic_light()`。⚠️ crash-free 方向相反（越大越好）——用坏方向值判定、好方向值展示，直接套用会把 100% 静默判红。
+4. **阈值常量集中在 `bin/lib/common.sh`「L1 / L2 共用的判定常量」**（日报独有的在 `crash-daily.sh` 顶部）；判定统一走 `traffic_light()`。⚠️ crash-free 方向相反（越大越好）——用坏方向值判定、好方向值展示，直接套用会把 100% 静默判红。
 5. ⚠️ **告警判定对象由 1 天窗小样本回退决定**（`adopt.sessions` < `SAMPLE_SESSION_MIN` 时回退到会话量最大版本）——评估「改了会不会告警」看 1 天窗，不是崩溃段的 7 天窗。
 6. **技术诊断（L0 每小时告警、`app_diagnostic`）不在 `ROW_DEFS` 里**，口径和阈值见口径文档「技术诊断报错」一节；改它同样先读那一节，下面清单第 1、3 条照样适用。
 

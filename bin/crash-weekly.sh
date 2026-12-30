@@ -164,6 +164,9 @@ done
 . "$ROOT/bin/lib/owner.sh" || { echo "❌ 外壳层缺失：bin/lib/owner.sh" >&2; exit 1; }
 # issue 三个时间窗与 Firebase 控制台数据（change crash-card-firebase-windows），L1 / L2 共用一份
 . "$ROOT/bin/lib/windows.sh" || { echo "❌ 外壳层缺失：bin/lib/windows.sh" >&2; exit 1; }
+# 健康度的取数、判灯、组数（change crash-card-health-windows），L1 / L2 共用一份
+. "$ROOT/bin/lib/health.sh" || { echo "❌ 外壳层缺失：bin/lib/health.sh" >&2; exit 1; }
+TMP="$OUT_DIR"   # health.sh 的 m-*.json 与性能明细放本轮产物目录
 # 技术诊断日聚合的取数与本地存储（change crash-tech-diagnostics），L1 / L2 共用一份
 . "$ROOT/bin/lib/diag.sh" || { echo "❌ 外壳层缺失：bin/lib/diag.sh" >&2; exit 1; }
 bq_init
@@ -677,6 +680,7 @@ ADOPT_ROWS=""          # TSV：平台 \t 版本 \t 会话 \t 设备 \t 崩溃事
 #    （同一版本这周「窗口主力」、下周「当日主力」就匹配不上，环比静默断档）。
 ADOPT_REASONS=""       # TSV：平台 \t 版本 \t 入选理由
 ADOPT_OK=0
+IOS_TOP2_VERS=""; AND_TOP2_VERS=""   # 供健康度、性能段复用同一批主力版本（不重复解析）；bq 不可用时也要有定义（set -u）
 
 if command -v bq >/dev/null 2>&1 && bqq csv 'SELECT 1' >/dev/null 2>&1; then
   ADOPT_OK=1
@@ -751,7 +755,6 @@ if command -v bq >/dev/null 2>&1 && bqq csv 'SELECT 1' >/dev/null 2>&1; then
         VERSIONS="\"$3\"")" \
       | tail -n +2 | head -1 || true
   }
-  IOS_TOP2_VERS=""; AND_TOP2_VERS=""   # 供 6. 性能段复用同一批主力版本（不重复解析）
   for entry in "iOS|$PROJECT.firebase_sessions.com_prime_dino_english_IOS_REALTIME|$PROJECT.firebase_crashlytics.com_prime_dino_english_IOS_REALTIME" \
                "Android|$PROJECT.firebase_sessions.com_prime_dino_english_ANDROID_REALTIME|$PROJECT.firebase_crashlytics.com_prime_dino_english_ANDROID_REALTIME"; do
     IFS='|' read -r pname stbl ctbl <<< "$entry"
@@ -786,6 +789,12 @@ if command -v bq >/dev/null 2>&1 && bqq csv 'SELECT 1' >/dev/null 2>&1; then
 "
       ADOPT_REASONS="${ADOPT_REASONS}${pname}	${ver}	${why:-窗口主力}
 "
+      # 健康度的底稿（bin/lib/health.sh）：和上面这一行是同一次查询，⛔ 不另取一遍（窗口锚在跑批时刻，两次会差几个会话）
+      # state 先写 stale：健康度那一步核过表时间才改成 ok，没核到就不能当成「都正常」
+      jq -cn --arg v "$ver" --arg cev "$cev" --arg s "$csess" --arg rp "$(rate_pct "$cev" "$csess")" --arg bad "$(rate_pct "$ccs" "$csess")" \
+        --arg cf "${cfree%\%}" --arg ar "$([ "$pname" = iOS ] || rate_pct "$anrev" "$csess")" \
+        '{version:$v, crash:{state:"stale", crash_events:$cev, sessions:$s, rate_pct:$rp, crash_free_bad:$bad, crash_free_pct:(if $bad == "" then "" else $cf end)},
+          errtype:{anr_rate_pct:$ar}}' > "$OUT_DIR/m-$([ "$pname" = iOS ] && echo ios || echo and)-$ver.json"
       echo "  ${pname} ${ver}：${sess} 会话 / ${dev} 设备 / 崩溃 ${cev:-—} 次 ${rate} / crash-free ${cfree} / ANR ${anrcell} / 非致命 ${nfev:-0} 次"
       # 维度只在该版本确有事件时才查——零事件的版本查了必然全空，白花查询。
       # ⛔ **闸门必须按各维度自己的 error_type 判**，不能一律用 FATAL 数 ${cev}：
@@ -887,7 +896,7 @@ PERF_WINDOW_MODE=legacy   # 本轮性能窗口口径；⚠️ 只有真取到 LC
 PERF_WOW_CROSS=0          # 本轮有没有出现「新口径 vs 旧口径」的 WoW（决定表下要不要出那句解释）
 IOS_PERF_TBL="$PROJECT.firebase_performance.com_prime_dino_english_IOS"
 AND_PERF_TBL="$PROJECT.firebase_performance.com_prime_dino_english_ANDROID"
-PERF_ROWS=""    # TSV：平台/版本/启动P50/启动P95/慢帧最差页/慢帧率/冻结率/接口错误率（列以制表符分隔）
+PERF_ROWS=""    # TSV：平台/版本/启动P50/启动P95/慢帧最差页/慢帧率/冻结率（最差页，自带 % 和页面名）/接口错误率（列以制表符分隔）
 # 周环比基准（7.4）：按 (平台,版本) 存最近几轮的性能快照，供 WoW 对比；无基准则显式标明而非显示零变化。
 PERF_HISTORY="$STATE/perf-history.jsonl"
 # 卡片 P95 趋势图的样本闸门（Q4）：与日报 PERF_P95_SAMPLE_MIN 同一个环境变量、同一缺省值
@@ -929,7 +938,7 @@ if [ "$ADOPT_OK" = "1" ]; then
       return 0
     fi
     traces="$(trap - ERR; bqq csv "$(q_render perf-traces.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
-    screens="$(trap - ERR; bqq csv "$(q_render perf-screens.sql LIMIT=10 TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
+    screens="$(trap - ERR; BQ_MAX_ROWS="$PERF_SCREENS_MAX" bqq csv "$(q_render perf-screens.sql LIMIT="$PERF_SCREENS_MAX" TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
     net="$(trap - ERR; bqq csv "$(q_render perf-network.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
     # `|| true`：性能表停更时 traces 为空，grep 无匹配返回 1，pipefail 让赋值整体失败，
     # set -e 直接杀掉整跑（同源问题在 L1 是误报告警，见 crash-daily.sh collect_window）。
@@ -939,7 +948,8 @@ if [ "$ADOPT_OK" = "1" ]; then
     p_n="$(printf '%s\n' "$traces" | grep '^_app_start,' | cut -d, -f2 | head -1 || true)"
     wscreen="$(sed -n 1p <<< "$screens" | cut -d, -f1)"
     wslow="$(sed -n 1p <<< "$screens" | cut -d, -f3)"
-    frozen="$(sed -n 1p <<< "$screens" | cut -d, -f4)"
+    # 冻结最差页 = 全部页面里冻结率最高的那个，⛔ 不取慢帧最差那一行（F87）
+    frozen="$(printf '%s\n' "$screens" | csv2tsv | sort -t$'\t' -k4,4 -gr | awk -F'\t' 'NR==1 && $4 != "" {if ($4+0 > 0) printf "%s%%（%s）", $4, $1; else printf "0%%"}')"
     # csv2tsv：NETWORK_REQUEST 的 event_name 是 URL，可能含逗号（见 csv2tsv 处注释）
     neterr="$(printf '%s\n' "$net" | csv2tsv | awk -F'\t' '{e+=$5; n+=$2} END{if(n>0) printf "%.2f", e/n*100}')"
     # 三态缺数判定（design 缺数三态，简化为周报够用的两态）：表不存在/查询失败 → 空值走「⚠️ 数据未同步」；
@@ -977,7 +987,7 @@ if [ "$ADOPT_OK" = "1" ]; then
     fi
     PERF_ROWS="${PERF_ROWS}${pname}	${ver}	${p50:-—}	${p95:-—}	${wscreen:-—}	${wslow:-—}	${frozen:-—}	${neterr:-—}	${wow_cell}
 "
-    echo "  ${pname} ${ver}：启动 P50 ${p50:-—}ms / P95 ${p95:-—}ms ${wow} · 慢帧最差页 ${wscreen:-—} ${wslow:-—}% · 冻结 ${frozen:-—}% · 接口错误率 ${neterr:-—}%"
+    echo "  ${pname} ${ver}：启动 P50 ${p50:-—}ms / P95 ${p95:-—}ms ${wow} · 慢帧最差页 ${wscreen:-—} ${wslow:-—}% · 冻结最差页 ${frozen:-—} · 接口错误率 ${neterr:-—}%"
     # 落一行到历史（本轮快照，供下周环比），只在拿到值时写，避免用空值污染基准
     if [ -n "$p95" ] || [ -n "$p50" ]; then
       # ⛔ 按 (平台,版本,日) upsert 而非裸 append：同日重跑各追一条会把 KEEP=12 的窗口吃光
@@ -1485,12 +1495,15 @@ perf_md() {
   fi
   [ -n "$IOS_PERF_STALE" ] && printf '> ⚠️ **iOS 性能表已停更 %s 天**（截至 %s）——窗口内 0 行，下表 iOS 各列为空是数据源断更，不是「本周无异常」。\n\n' "$IOS_PERF_STALE" "$IOS_PERF_MAX"
   [ -n "$AND_PERF_STALE" ] && printf '> ⚠️ **Android 性能表已停更 %s 天**（截至 %s）——窗口内 0 行，下表 Android 各列为空是数据源断更，不是「本周无异常」。\n\n' "$AND_PERF_STALE" "$AND_PERF_MAX"
+  # 停更已过 PERF_STALE_DAYS 天、还没满 WEEK_DAYS 天：窗口里剩着停更前的几天，健康度写「停更」，这里也要说明
+  if [ -z "$IOS_PERF_STALE" ] && [ -n "$(perf_stale_of ios)" ]; then printf '> ⚠️ **iOS 性能表已停更 %s 天**（截至 %s）——下表 iOS 只有停更前的数据，不代表本周现状。\n\n' "$(perf_stale_of ios)" "$IOS_PERF_MAX"; fi
+  if [ -z "$AND_PERF_STALE" ] && [ -n "$(perf_stale_of and)" ]; then printf '> ⚠️ **Android 性能表已停更 %s 天**（截至 %s）——下表 Android 只有停更前的数据，不代表本周现状。\n\n' "$(perf_stale_of and)" "$AND_PERF_MAX"; fi
   # 完整日窗口标注（design D2）：窗口 + 滞后 + 上游进度三者都给。⛔ 与上方「取数区间 7d」不是一回事——
   # 那一行是崩溃/放量段的口径（锚在跑批时刻的 sessions 活表），性能段是完整日闭区间，两套口径不可混读。
   [ -n "$PERF_LCD" ] && printf '> 性能窗口：**%s**\n\n' "$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$PERF_UNTIL")"
   [ -n "$PERF_ROWS" ] || { printf '（本次未取到性能数据）\n'; return 0; }
-  printf '| 平台 | 版本 | 启动 P50 | 启动 P95 | P95 WoW | 慢帧最差页 | 慢帧率 | 冻结率 | 接口错误率 |\n|---|---|---|---|---|---|---|---|---|\n'
-  printf '%s' "$PERF_ROWS" | awk -F'\t' 'NF>=9{printf "| %s | %s | %sms | %sms | %s | %s | %s%% | %s%% | %s%% |\n",$1,$2,$3,$4,$9,$5,$6,$7,$8}'
+  printf '| 平台 | 版本 | 启动 P50 | 启动 P95 | P95 WoW | 慢帧最差页 | 慢帧率 | 冻结率（最差页） | 接口错误率 |\n|---|---|---|---|---|---|---|---|---|\n'
+  printf '%s' "$PERF_ROWS" | awk -F'\t' 'NF>=9{printf "| %s | %s | %sms | %sms | %s | %s | %s%% | %s | %s%% |\n",$1,$2,$3,$4,$9,$5,$6,$7,$8}'
   printf '%s\n' '> WoW 基准 = 同 (平台,版本) 至少 4 天前的最近一轮（基准日已标注）；「—（无基准）」= 尚无足够早的记录，⛔ 不是持平。'
   if [ "$PERF_WOW_CROSS" = 1 ]; then
     printf '%s\n' '> ⚠️ **标「跨口径」的 WoW 不可当作真实变化**：本轮性能窗口已切换为完整日闭区间，而基准那一轮取的是锚在跑批时刻的滚动窗（首尾两天残缺）。差值里混着「窗口形状变了」这一项。⛔ 历史不回填不重算，切满一轮后此标注自动消失。'
@@ -1698,17 +1711,38 @@ if [ "$(printf '%s' "$_own_all" | jq 'length')" -gt 0 ]; then
   WEEK_OWNER_COV="$(owner_coverage_line "$(owner_coverage "$(owner_enrich "$_own_all" "$_own_fm" "$CRASH_TBL_IOS" "$CRASH_TBL_AND")")" "$OWNER_COV_MIN" 2>/dev/null || true)"
 fi
 # 三个时间窗（行在台账渲染之前已取齐）+ Firebase 看板的用户口径与标记（change crash-card-firebase-windows），与日报同一处代码
-CONSOLE_JSON="$(console_stats_fetch "$RUN_EPOCH" "$WEEK_DAYS" "$WEEK_URGENT")"
+CONSOLE_JSON="$(console_stats_fetch "$RUN_EPOCH" "$WEEK_DAYS,1,30" "$WEEK_URGENT")"
 WEEK_URGENT="$(issue_win_apply "$WEEK_URGENT" "$WIN_ROWS" "$CONSOLE_JSON")"; WEEK_WATCH="$(issue_win_apply "$WEEK_WATCH" "$WIN_ROWS" '{}')"
 IFS=$'\t' read -r IOS_CF_ALL _ <<< "$(allver_crashfree "$CRASH_TBL_IOS" "$PROJECT.firebase_sessions.com_prime_dino_english_IOS_REALTIME" "$WEEK_DAYS")"
 IFS=$'\t' read -r AND_CF_ALL _ <<< "$(allver_crashfree "$CRASH_TBL_AND" "$PROJECT.firebase_sessions.com_prime_dino_english_ANDROID_REALTIME" "$WEEK_DAYS")"
 _ucf_ios="$(console_users_pct "$CONSOLE_JSON" ios)"; _ucf_and="$(console_users_pct "$CONSOLE_JSON" android)"
-CF_ALL_IOS="$(allver_cf_md "$_ucf_ios" "${IOS_CF_ALL:-}" $'\n')"; CF_ALL_AND="$(allver_cf_md "$_ucf_and" "${AND_CF_ALL:-}" $'\n')"
-# 群消息 / 文档用的一行式（同一份数字）
+# 文档第二节用的一行式
 CF_ALL_LINE="$(allver_cf_line "$WEEK_DAYS" "$_ucf_ios" "${IOS_CF_ALL:-}" "$_ucf_and" "${AND_CF_ALL:-}")"
+# ── 📈 健康度：取数、判灯、版式都与日报同一份（bin/lib/health.sh）──
+# 判会话量第一的主力版本，其余主力版本在下面那张表里；判灯窗口 = 周报窗口。
+CRASH_DAYS="$WEEK_DAYS"; PERF_DAYS="$WEEK_DAYS"
+IOS_ALERT_VER="$(sed -n 1p <<< "$IOS_TOP2_VERS")"; AND_ALERT_VER="$(sed -n 1p <<< "$AND_TOP2_VERS")"
+IOS_V1="$IOS_ALERT_VER"; AND_V1="$AND_ALERT_VER"
+# ⛔ 停更用 perf_stale_of（PERF_STALE_DAYS 天，与日报同），不用性能段那个按 WEEK_DAYS 天判的 *_PERF_STALE
+step "健康度的三个时间窗（24 小时 / ${WEEK_DAYS} 天 / 30 天）"
+HEALTH_CF_ALL='{}'
+for _hp in ios and; do
+  if [ "$_hp" = ios ]; then _hv="$IOS_ALERT_VER"; _hpt="$IOS_PERF_TBL"; _hct="$CRASH_TBL_IOS"; _hst="$PROJECT.firebase_sessions.com_prime_dino_english_IOS_REALTIME"; _h7="${IOS_CF_ALL:-}"
+  else _hv="$AND_ALERT_VER"; _hpt="$AND_PERF_TBL"; _hct="$CRASH_TBL_AND"; _hst="$PROJECT.firebase_sessions.com_prime_dino_english_ANDROID_REALTIME"; _h7="${AND_CF_ALL:-}"; fi
+  if [ -n "$_hv" ]; then
+    _hpf="$(collect_perf "$_hp-$_hv" "$_hv" "$_hpt" "$(perf_max_of "$_hp")" "$(perf_stale_of "$_hp")")"
+    _hd1="$(resolve_versions "$_hst" 1)"   # .adopt.devices 是 24 小时的（与日报同），⛔ 不拿本周累计顶；.adopt.sessions 只管版本号旁的小样本 ⚠️，跟底色同窗
+    health_merge "$_hp" "$_hv" '.crash.state = $d.s | .perf = $d.p | .adopt = {sessions:.crash.sessions, devices:$d.b}'       "$(jq -cn --arg s "$(crash_state "$_hct" "$(tbl_max "$_hct")")" --argjson p "$_hpf" --arg b "$(ver_field "$_hd1" "$_hv" 3)" '{s:$s, p:$p, b:$b}')"
+  fi
+  health_fetch "$_hp" "$_hv" "$_hpt" "$_hct" "$_hst" "$_h7" "1,30"
+done
+health_cf_log
+HEALTH_JSON="$(health_json)"
+HEALTH_FOOT="$(health_foot "底色只看 ${WEEK_DAYS} 天")"
+HEALTH_MD_PLAIN="$(jq -rn --argjson h "$HEALTH_JSON" --arg f "$HEALTH_FOOT" "$(health_card_defs)"' $h | health_plain($f)')"
+WEEK_MAIN_SCOPE="近 ${WEEK_DAYS} 天 · 会话量 top2 ∪ 当日 top1"
 # 查询失败的提示：卡片、文档的第一行。⛔ 必须在所有取数之后数
 QFAIL_NOTE="$(bq_fail_note)"
-echo "  全版本 crash-free：iOS 用户 ${_ucf_ios:-—} 会话 ${IOS_CF_ALL:-—} · Android 用户 ${_ucf_and:-—} 会话 ${AND_CF_ALL:-—}"
 # 卡片：三档 + 修复进度 + 本周变化 + 主力版本（change crash-report-attention-tiers，样稿 W2）
 WEEK_N_PEND="$(printf '%s' "$FIX_BLOCK" | jq -r '.pend_tag // "\(.n_pend // 0)"')"   # 标签文本：反扫两端不可用时是「—」
 # 判词与日报同一写法（用户 2026-12-21「两份报告同一骨架」）
@@ -1764,8 +1798,9 @@ fi
 
 # 🚨 每条三窗并排约 3 KB，一行次数约 1.3 KB，卡片上限 30 KB：先按前 6 条并排组，装不下就少并排一条，
 # 直到装得下。⛔ 不写死条数——周报其他段落本身就占一半，6 条时已经超限。
-for WIN_MAX in 6 5 4 3 2 1 0; do
-CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
+# 6+ = 带健康度的「全部指标」面板（约 4 KB）；装不下先去掉它，再少并排紧急项。
+for WIN_MAX in 6+ 6 5 4 3 2 1 0; do
+CARD_JSON="$(jq -n --argjson winmax "${WIN_MAX%+}" --arg hshort "$([ "$WIN_MAX" = 6+ ] || echo "卡片放不下「全部指标」，见完整报告第二节")" \
   --arg hc "$HEADER_COLOR" --arg ht "📊 崩溃周报 · ${DAY:5} ${TS_HM} · ${WEEK_VERDICT}" \
   --arg hs "主力版本 · 近 ${WEEK_DAYS} 天${WEEK_TAG:+ $WEEK_TAG}" \
   --argjson nu "${WEEK_N_URGENT:-0}" --arg npend "${WEEK_N_PEND:-0}" --argjson nw "${WEEK_N_WATCH:-0}" \
@@ -1775,7 +1810,7 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
   --argjson rows "${ADOPT_JSON:-[]}" --argjson chd "$CHART_DRILL" --arg dt "${DRILL_TITLE:-}" --arg dn "$DRILL_NOTE" \
   --argjson chp95 "${CHART_P95:-[]}" --arg qf "$QFAIL_NOTE" --arg none "$NO_URGENT" \
   --arg tally "$WEEK_TALLY_MD" --argjson fb "$FIX_BLOCK" --arg net "$WEEK_NET_MD" \
-  --arg cfi "$CF_ALL_IOS" --arg cfa "$CF_ALL_AND" "$(issue_card_defs)"'
+  --argjson health "$HEALTH_JSON" --arg hh "$HEALTH_HEAD" --arg hf "$HEALTH_FOOT" --arg mv "$WEEK_MAIN_SCOPE" "$(issue_card_defs)$(health_card_defs)"'
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
@@ -1848,11 +1883,9 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
                + ([ $wat[] | "| \(pn) | \(lk) | \(ttl | gsub("\\|"; "/") | .[0:28]) | \(winbrief) | \(((.priority // "") + " " + ((.why // "") | gsub("\\|"; "/"))) | ltrimstr(" ")) |" ] | join("\n")))]
           end)
        + [{tag:"hr", margin:"12px 0px 4px 0px"},
-          {tag:"markdown", content:("**📈 健康度**　" + g("用户口径 = Firebase 看板顶部那个数（7 天） · 下表：主力版本 · 近 7 天 · 会话量 top2 ∪ 当日 top1"))},
-          {tag:"column_set", flex_mode:"none", horizontal_spacing:"8px",
-           columns:[ ({n:"iOS", c:$cfi}, {n:"Android", c:$cfa})
-                     | {tag:"column", width:"weighted", weight:1, background_style:"grey-50", padding:"8px 10px 8px 10px",
-                        elements:[{tag:"markdown", content:("**\(.n) 全版本 crash-free**\n" + .c)}]} ]}]
+          {tag:"markdown", content:("**📈 健康度**　" + g($hh))}]
+       + ($health | health_elems($hf; $hshort))
+       + [{tag:"markdown", content:("**📱 主力版本**　" + g($mv)), margin:"12px 0px 0px 0px"}]
        + (if ($rows | length) > 0 then [
            {tag:"table", page_size:10, row_height:"low",
             header_style:{text_align:"left", text_size:"normal", background_style:"grey", text_color:"default", bold:true, lines:1},
@@ -1923,10 +1956,11 @@ $CHANGES_MD
 
 ${WEEK_OWNER_COV}
 ${_wk_md_watch}
-**📈 健康度**
-${CF_ALL_LINE}
+**📈 健康度** ${HEALTH_HEAD}
 
-主力版本 · 近 ${WEEK_DAYS} 天 · 会话量 top2 ∪ 当日 top1
+${HEALTH_MD_PLAIN}
+
+**📱 主力版本** ${WEEK_MAIN_SCOPE}
 
 $(adopt_md)
 
@@ -2000,7 +2034,8 @@ REPORT="$STATE/reports/$DAY-weekly.md"
   if [ -n "${ADOPT_WOW_MD:-}" ]; then printf '%b' "$ADOPT_WOW_MD"
   elif [ "$ADOPT_OK" = "1" ]; then printf '%s\n' '> 环比：本轮建立基准，下轮起显示与上一周的对比。'
   fi
-  printf '\n'
+  # 卡片放不下「全部指标」面板时指到这里（紧急项多的周基本都放不下），⛔ 别删
+  printf '\n### 健康度：24 小时 / %s 天 / 30 天\n\n%s\n\n' "$WEEK_DAYS" "$HEALTH_MD_PLAIN"
   printf '## 三、影响面分布（近 %s 天，主力版本）\n\n' "$WEEK_DAYS"
   printf '> ⛔ 只给可定位对象与取证方向，**不出根因**——维度聚合只显示相关性，与性能段同一条硬约束。\n'
   printf '> **本节口径 = FATAL + ANR**（影响面需覆盖卡死），与「主力版本」表的崩溃列（仅 FATAL）**不可直接相加对照**。\n\n'

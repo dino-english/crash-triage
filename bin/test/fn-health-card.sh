@@ -12,13 +12,13 @@ TMP="$T"; export TMP
 # 常量与生产相同；阈值直接从日报脚本里取，改了阈值这里跟着变
 eval "$(grep -hE '^(ANR_RATE_RED|ANR_RATE_YELLOW|CRASH_FREE_RED|CRASH_FREE_YELLOW|CRASH_RATE_RED|CRASH_RATE_YELLOW|NET_ERR_RED|NET_ERR_YELLOW|SLOW_FRAME_RED|SLOW_FRAME_YELLOW|FROZEN_RED|FROZEN_YELLOW|START_P95_RED|START_P95_YELLOW)=' "$D" "$ROOT/bin/lib/common.sh")"
 CRASH_DAYS=7 PERF_DAYS=7 PERF_REGRESS_DAYS=3 PERF_LCD=2026-12-28 PERF_P95_SAMPLE_MIN=20 PERF_FRAMES_SAMPLE_MIN=20 SAMPLE_SESSION_MIN=213 CELL_BREVITY=0
-PERF_STALE_DAYS=3 IOS_PERF_STALE="" AND_PERF_STALE=""
+PERF_STALE_DAYS=3 RUN_EPOCH="$(date -j -f "%Y-%m-%d %H:%M:%S" "2026-12-30 08:30:00" +%s)"
 IOS_ALERT_VER=9.1.0 AND_ALERT_VER=9.1.0 IOS_V1=9.1.0 AND_V1=9.1.0 IOS_PERF_MAX="" AND_PERF_MAX=""
 CONSOLE_JSON='{"users":{"ios":99.96,"android":99.9},"users_win":{"1":{"ios":99.91,"android":99.8},"7":{"ios":99.96,"android":99.9},"30":{"ios":99.97,"android":99.95}}}'
 HEALTH_CF_ALL='{"ios":{"1":"99.90","7":"99.92","30":"99.93"},"and":{"1":"99.80","7":"99.82","30":"99.83"}}'
-eval "$(grep -A1 '^mv_() {' "$D"; grep -E '^perf_(stale|max)_of\(\)' "$D")"   # 两行的函数，h_load 认不出结尾
+HL="$ROOT/bin/lib/health.sh"; . "$HL"
 h_load "$ROOT/bin/lib/card.sh" card_tables || { h_summary "health-card"; exit 1; }
-h_load "$D" health_merge perf_windows_fetch crash_windows_fetch p95_judged perf_lagging _drill_trend _chart _drill_add drill_platform _hitem _hcell health_data sample_note perf_sample_note state_text state_text_perf internal_build
+h_load "$D" _drill_trend _chart _drill_add drill_platform perf_sample_note state_text_perf internal_build
 audit() { :; }
 IOS_VER_CSV="" AND_VER_CSV=""
 vlist() { printf '"%s"' "$1"; }
@@ -75,7 +75,7 @@ h_assert_eq "null null null" "$(jq -r '[.crashw["1","7","30"].crash_free_pct | .
 
 echo "── ④ 卡片：底色、结论、超线逐项 ──"
 hj() { { h_run health_data ios iOS ios; h_run health_data and Android android; } | jq -cs .; }
-elems() { jq -cn --argjson h "$1" "$(health_card_defs)"' $h | health_elems("脚注")'; }
+elems() { jq -cn --argjson h "$1" "$(health_card_defs)"' $h | health_elems("脚注"; "")'; }
 H="$(hj)"; E="$(elems "$H")"
 h_assert_eq "" "$(cat "$H_ERR_LOG")" "组数据不踩 ERR"
 bg() { printf '%s' "$1" | jq -r --argjson i "$2" '.[$i].background_style'; }
@@ -125,11 +125,11 @@ h_assert_contains "$(pan "$E" 2)" "| 没有数据 | " "格子里只写短词，�
 jq -c '.perf.start_samples="3" | .perf.p95="2600" | .perf.slow_all="12"' "$T/keep" > "$T/m-and-9.1.0.json"; E="$(elems "$(hj)")"
 h_assert_eq "grey-50" "$(bg "$E" 1)" "启动只有 3 个样本、2600ms：⛔ 不亮红"
 h_assert_contains "$(txt "$E" 1)" "没有数据：启动 P95（只有 3 个启动样本，2600ms 仅供参考）" "数值和样本数照样看得见"
-jq -c '.perf.slow_all="12"' "$T/keep" > "$T/m-and-9.1.0.json"; AND_PERF_STALE=5 AND_PERF_MAX="2026-12-25 06:59 UTC"; E="$(elems "$(hj)")"
+jq -c '.perf.slow_all="12"' "$T/keep" > "$T/m-and-9.1.0.json"; AND_PERF_MAX="2026-12-25 06:59 UTC"; E="$(elems "$(hj)")"
 h_assert_eq "grey-50" "$(bg "$E" 1)" "两端一起停更、窗口里还有旧数据：不给蓝底"
 h_assert_contains "$(txt "$E" 1)" "7 项都没超线，但性能是旧数据
-<font color='grey'>⚠️ 性能数据停更 5 天，截至 12-25</font>" "写明停更几天、截至哪天"
-AND_PERF_STALE="" AND_PERF_MAX=""
+<font color='grey'>⚠️ 性能数据停更 4 天，截至 12-25</font>" "写明停更几天、截至哪天"
+AND_PERF_MAX=""
 jq -c '.perf.net_err="" | .perfw["7"].net_err="" | .perfw["1"]={start_samples:"30",p95:"1200",slow_all:"",frozen_all:"0.1",net_err:""} | del(.perfw["30"])' "$T/keep" > "$T/m-and-9.1.0.json"; P="$(pan "$(elems "$(hj)")" 2)"
 h_assert_contains "$P" "| 接口错误 | 样本不足 | 样本不足 | 没取到 |" "查到了但样本不够 / 查询没成，两种缺法分开写"
 cp "$T/keep" "$T/m-and-9.1.0.json"; AND_V1=9.1.0
@@ -152,7 +152,7 @@ h_assert_contains "$M" "慢帧 **45.5%**　超 30% 偏高，超 50% 亮红" "超
 h_assert_absent "$M" "<font" "没有颜色标签残留"
 
 echo "── ⑨ 冻结最差页从全部页面里取，⛔ 不是慢帧最差那一页 ──"
-SEL="$(grep -E '^ *fzrow=' "$D")"
+SEL="$(grep -E '^ *fzrow=' "$HL")"
 { for i in $(seq 1 12); do echo "S$i,100,$((90 - i)).0,0.00,10"; done; echo "Deep,55,1.0,6.40,10"; } > "$T/all.csv"
 pick() { local allscr="$T/all.csv" fzrow=""; eval "$SEL"; printf '%s' "$fzrow"; }
 h_assert_contains "$(h_run pick)" "Deep" "排在慢帧第 13 的页面也选得到"
@@ -160,7 +160,12 @@ h_assert_contains "$(h_run pick)" "Deep" "排在慢帧第 13 的页面也选得�
 echo "── ⑩ 只有一端停更：那一端不拿旧数据判灯 ──"
 h_assert_eq "1|" "$(h_run perf_lagging "2026-12-25 06:59 UTC")|$(h_run perf_lagging "2026-12-29 06:59 UTC")" "近 3 个完整日一天都没有 = 停更端；正常端不受影响"
 h_assert_eq "" "$(h_run perf_lagging "2026-12-27 06:59 UTC")$(h_run perf_lagging "")" "边界：还有 12-26 这一天就照常取；时间戳取不到不猜"
-h_assert_contains "$(h_extract "$D" collect_window)" '[ -n "$(perf_lagging "$7")" ]' "取数处接上了"
+h_assert_contains "$(h_extract "$HL" collect_perf)" '[ -n "$(perf_lagging "$4")" ]' "取数处接上了"
+PERF_WIN_START=2026-12-22; q() { case "$1" in (perf-traces*) printf '_app_start,900,700,1200\n';; (perf-screens*) printf 'A,50,20.0,0.10,3\n';; (perf-network*) printf 'u,100,1,2,1,1.0\n';; (*) printf '900,12.0,0.20\n';; esac; }
+cp_of() { h_run collect_perf t-9 9.1.0 T_PERF "$1" "$2" | jq -r '"\(.state) \(.p95) \(.slow_all)"'; }
+h_assert_eq "ok 1200 12" "$(cp_of "2026-12-29 06:59 UTC" "")" "正常端：取数"
+h_assert_eq "stale  " "$(cp_of "2026-12-25 06:59 UTC" 5)" "停更端：不取，状态写停更"
+h_assert_eq "stale  " "$(PERF_LCD=""; cp_of "" "")" "表的最新时间取不到：写停更，⛔ 不写「样本不足」"
 
 echo "── ⑪ 冻结亮红的下钻从全部页面里排 ──"
 cmp_prev_ver_of() { echo 9.0.0; }

@@ -321,7 +321,7 @@ p50="$(int "$(grep '^_app_start,' "$traces" | cut -d, -f3 | head -1)")"   # ← 
 | --- | --- | --- |
 | **启动 P50 / P95** | `perf-traces.sql` | ❌ **没有任何 HAVING** |
 | 慢帧最差页 | `perf-screens.sql` | ✅ `HAVING samples >= 20`，单元格还附了次数（决策 D5） |
-| 冻结率（最差页） | `perf-screens.sql` | ✅ 同上（⚠️ 当时是同一行取值，那正是 F87 的缺陷；日报已改成各取各的） |
+| 冻结率（最差页） | `perf-screens.sql` | ✅ 同上（⚠️ 当时是同一行取值，那正是 F87 的缺陷；已改成各取各的） |
 | 接口错误率 | `perf-network.sql` | ✅ `HAVING n >= 50` |
 
 ⇒ **它是漏了，不是设计如此。** 另外三个格子早就有防护，只有启动 trace 这条路径从没接上。
@@ -872,8 +872,7 @@ URL_INDEX="$(publish_doc "$INDEX_XML" … xml "$INDEX_FILE")"   # 发布 XML 版
 **为什么会漏**：值看着合理（0% 像是「没问题」），而且同一行取两个数读起来更省事。
 
 **防复发**：一份「按 A 排序的前 N 名」⛔ 不能拿来回答「B 最大的是谁」；要么取全部再各排各的，要么各查一次。
-取全部时记得 `bq query` 默认只回 100 行（`BQ_MAX_ROWS`），截断也不报错。日报已改（`collect_window` 的 `screens-all-*`），夹具 `fn-health-card.sh`；
-⚠️ 周报 `bin/crash-weekly.sh` 的 `frozen` 还是老写法，待修。
+取全部时记得 `bq query` 默认只回 100 行（`BQ_MAX_ROWS`），截断也不报错。日报和周报都已改（`bin/lib/health.sh` 的 `collect_perf`、`crash-weekly.sh` 的 `perf_row`），夹具 `fn-health-card.sh`、`fn-week-perf-row.sh`。
 
 ### F86 · 管道后一段提前退出（`grep -q`、`head`、`awk … exit`），`pipefail` 下整条算失败，偶发（2026-12-29）
 

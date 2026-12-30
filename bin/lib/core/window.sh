@@ -147,7 +147,8 @@ health_card_defs() {
   def hnote: [ .[] | select(.same30) | "\(.name) \(.ver)" ] as $s
     | "性能数据晚约 2 天导出，第一列是最近一个完整日" + (if ($s | length) == 0 then "" else "；" + ($s | join("、")) + " 的性能数据都在近 7 天内，30 天与 7 天相同" end);
   def htitle: ([ .[].ver ] | unique) as $u | if ($u | length) == 1 then $u[0] else ([ .[] | "\(.name) \(.ver)" ] | join(" · ")) end;
-  def health_elems($foot):
+  # $short 非空：卡片装不下，「全部指标」面板换成这句话（写明去哪看）
+  def health_elems($foot; $short):
     if length == 0 then [{tag:"markdown", content:hgrey("本轮没取到数据")}] else
     [ .[] | {tag:"column_set", flex_mode:"none", background_style:(if .ver == "" then "grey-50" else hverdict.bg end), margin:"4px 0px 4px 0px",
         columns:[{tag:"column", width:"weighted", weight:1, padding:"8px 8px 8px 8px", vertical_spacing:"6px",
@@ -156,7 +157,7 @@ health_card_defs() {
              columns:[ .wins[] | {tag:"column", width:"weighted", weight:1, background_style:"bg-white", padding:"6px 4px 6px 4px",
                elements:[{tag:"markdown", text_align:"center", content:(hgrey(.k) + "\n**" + (.u | hpct) + "**\n" + hgrey("会话 " + (.s | hpct)))}]} ]},
             {tag:"markdown", content:hbottom}]}]} ]
-    + ([ .[] | select(.ver != "") ] as $p | if ($p | length) == 0 then [] else
+    + ([ .[] | select(.ver != "") ] as $p | if ($p | length) == 0 then [] elif $short != "" then [{tag:"markdown", content:hgrey($short)}] else
       [{tag:"collapsible_panel", expanded:false, margin:"4px 0px 0px 0px",
         header:{title:{tag:"markdown", content:(($p | htitle) + " 全部指标 " + hgrey("· 点开看"))}, vertical_align:"center",
                 icon:{tag:"standard_icon", token:"down-small-ccm_outlined", size:"16px 16px"}, icon_position:"right", icon_expanded_angle:-180},

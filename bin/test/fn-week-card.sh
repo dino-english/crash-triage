@@ -49,7 +49,12 @@ base() {
 本周修复 = 本周有修复提交、且本期或上期有 FATAL 事件的 issue'
   WEEK_WATCH='[{"plat":"ios","id":"04deebf6feb8522665a349759d315ce2","title":"[libobjc.A.dylib] objc_release_x8","url":"","priority":"","why":"已发版待验","users":2}]'
   WEEK_N_WATCH=1
-  CF_ALL_IOS="$(allver_cf_md 99.95 99.98 $'\n')"; CF_ALL_AND="$(allver_cf_md "" 99.88 $'\n')"
+  # 健康度的数据结构与生产同一个（bin/lib/health.sh 的 health_data）；iOS 全部正常，Android 一项亮红
+  HEALTH_JSON='[{"name":"iOS","ver":"9.1.0","note":"","newest":"","stale":"","same30":false,"worst":"","wins":[{"k":"24 小时","u":"99.91","s":"99.90"},{"k":"7 天","u":"99.95","s":"99.98"},{"k":"30 天","u":"99.97","s":"99.93"}],
+      "items":[{"name":"慢帧","st":"green","val":"12%","hint":"超 30% 偏高","why":""}],"crash":{"head":["崩溃","24 小时","7 天","30 天"],"rows":[["崩溃率","0.1%","0.1%","0.1%"]]},"perf":{"head":["性能","12-28","7 天","30 天"],"rows":[["慢帧","12%","12%","12%"]]}},
+    {"name":"Android","ver":"9.1.0","note":"","newest":"","stale":"","same30":false,"worst":"","wins":[{"k":"24 小时","u":"","s":"99.80"},{"k":"7 天","u":"99.90","s":"99.88"},{"k":"30 天","u":"99.95","s":"99.83"}],
+      "items":[{"name":"冻结","st":"red","val":"1.80%","hint":"超 0.5% 偏高，超 1.0% 亮红","why":""}],"crash":{"head":["崩溃","24 小时","7 天","30 天"],"rows":[["崩溃率","0.1%","0.1%","0.1%"]]},"perf":{"head":["性能","12-28","7 天","30 天"],"rows":[["冻结","1.80%","1.80%","1.80%"]]}}]'
+  HEALTH_HEAD="大字说明"; HEALTH_FOOT="底色只看 7 天"; WEEK_MAIN_SCOPE="近 7 天 · 会话量 top2 ∪ 当日 top1"
 }
 # 给条目补上三个时间窗（与生产同一个 issue_win_attach；数值现编）：$1=条目 JSON
 with_win() {
@@ -58,7 +63,7 @@ with_win() {
 }
 
 order_ok() { # $1=卡片 JSON → "true" 表示 🚨 → 🔧 → 📋 → 📌 → 👀 → 📈 依次出现
-  md_of "$1" | jq -Rrs '. as $t | [ "🚨 紧急 · 开发要修", "🔧 修复进度", "📋 问题盘点", "📌 本周变化", "👀 观察 · 本周不用动", "📈 健康度" ]
+  md_of "$1" | jq -Rrs '. as $t | [ "🚨 紧急 · 开发要修", "🔧 修复进度", "📋 问题盘点", "📌 本周变化", "👀 观察 · 本周不用动", "📈 健康度", "📱 主力版本" ]
     | map(. as $k | $t | index($k)) | (all(. != null) and (. == sort))'
 }
 
@@ -77,10 +82,12 @@ MD="$(md_of "$OUT")"
 h_assert_contains "$MD" "<text_tag color='red'>复发</text_tag> 修复 5b0dec2f 已发版，新包仍崩 · 7 天 1 台" "复发条目：红标签 + 去掉「复发：」的理由 + 补台数"
 h_assert_contains "$MD" "⚠️ 24 小时 / 7 天 / 30 天次数本轮没取到" "没有窗口数据：写明没取到，⛔ 不留空也不写 0"
 h_assert_contains "$MD" "| iOS | 04deebf6 | [libobjc.A.dylib] objc_relea | — |" "👀 表：没取到写「—」"
-h_assert_contains "$MD" "**iOS 全版本 crash-free**
-用户　**99.95%**
-会话　99.98%" "📈 全版本 crash-free：用户 + 会话两个口径"
-h_assert_contains "$MD" "用户　— 本轮没取到" "用户口径没取到要写明"
+h_assert_eq "99.91% 99.95% 99.97%|没取到 99.90% 99.95%" "$(printf '%s' "$OUT" | jq -r '[ .body.elements[] | select(.tag == "column_set") | .columns[0].elements[1] | select(.tag? == "column_set") | [ .columns[].elements[0].content | split("**")[1] ] | select(length == 3) | join(" ") ] | .[-2:] | join("|")')" "📈 两端各三个时间窗，没取到要写明"
+h_assert_eq "blue-50 red-50" "$(printf '%s' "$OUT" | jq -r '[ .body.elements[] | select(.tag == "column_set" and ((.columns[0].elements[0].content // "") | test("^\\*\\*(iOS|Android)\\*\\*$"))) | .background_style ] | join(" ")')" "📈 底色：全部正常蓝，有亮红红"
+h_assert_contains "$MD" "底色只看 7 天" "📈 脚注"
+h_assert_eq "true" "$(printf '%s' "$OUT" | jq '[.. | objects | select(.tag == "collapsible_panel") | .header.title.content | test("全部指标")] | any')" "📈 装得下时带「全部指标」面板"
+h_assert_contains "$MD" "**📱 主力版本**　<font color='grey'>近 7 天 · 会话量 top2 ∪ 当日 top1</font>" "主力版本表有自己的标题"
+h_assert_eq "yes" "$([ "$(card_tables "$OUT")" -le 5 ] && echo yes || card_tables "$OUT")" "表格不超过 5 张（超了整张卡拒收，F88）"
 h_assert_absent "$MD" "复发：" "理由开头的「复发：」不与标签重复"
 h_assert_contains "$MD" "<text_tag color='red'>新增</text_tag> 未修 · 7 天 3 台" "新增条目：理由自带台数"
 h_assert_absent "$MD" "7 天 3 台 · 7 天 3 台" "理由已含台数时不再补一次"
@@ -113,7 +120,7 @@ WEEK_WATCH="$(with_win "$WEEK_WATCH")"
 OUT="$(h_run card)"; RC=$?
 h_assert_eq 0 "$RC" "7 条都有窗口数据 rc=0"
 MD="$(md_of "$OUT")"
-h_assert_eq "6" "$(printf '%s' "$OUT" | jq '[.body.elements[] | select(.tag == "column_set" and (.columns | length) == 1 and .columns[0].elements[1].tag == "column_set")] | length')" "前 6 条三个窗口并排"
+h_assert_eq "6" "$(printf '%s' "$OUT" | jq '[.body.elements[] | select(.tag == "column_set" and (.columns | length) == 1 and .background_style == "red-50" and (.columns[0].elements | length) > 0 and .columns[0].elements[1].tag == "column_set" and (.columns[0].elements[0].content | test("^\\*\\*(iOS|Android)\\*\\*$") | not))] | length')" "前 6 条三个窗口并排"
 h_assert_contains "$MD" "<font color='grey'>7 天</font>
 [**12 次**](https://and/11111111111111111111111111111111?&time=1797899400000:1798504200000)
 <font color='grey'>3 台</font>" "每格：窗口名 / 可点的次数 / 台数"
@@ -135,7 +142,8 @@ OUT="$(h_run card)"; RC=$?
 h_assert_eq 0 "$RC" "10 条紧急 rc=0"
 SZ="$(card_req_bytes "$(printf '%s' "$OUT" | jq -c .)")"
 h_assert_eq "true" "$([ "$SZ" -le 28500 ] && echo true || echo "$SZ")" "装得进飞书上限（预留 500 字节给投递时填的链接）"
-WN="$(printf '%s' "$OUT" | jq '[.body.elements[] | select(.tag == "column_set" and (.columns | length) == 1 and .columns[0].elements[1].tag == "column_set")] | length')"
+WN="$(printf '%s' "$OUT" | jq '[.body.elements[] | select(.tag == "column_set" and (.columns | length) == 1 and .columns[0].elements[1].tag == "column_set" and (.columns[0].elements[0].content | test("^\\*\\*(iOS|Android)\\*\\*$") | not))] | length')"
+h_assert_contains "$(md_of "$OUT")" "卡片放不下「全部指标」，见完整报告第二节" "先去掉的是健康度的「全部指标」面板"
 h_assert_eq "true" "$([ "$WN" -ge 1 ] && [ "$WN" -lt 6 ] && echo true || echo "$WN")" "只是少并排几条，不是全部退回一行"
 MD="$(md_of "$OUT")"
 h_assert_eq "10" "$(printf '%s' "$MD" | grep -c '^\*\*Android · com.example')" "10 条一条不少"

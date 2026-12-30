@@ -68,7 +68,8 @@ h_assert_contains "$(acls '' 9)"                          '未识别'     '⛔ �
 
 
 echo "── 第 3 态细分（C 组：⛔ 0 不得被当成缺失）──"
-h_load "$ROOT/bin/crash-daily.sh" hist_lookup hist_perf_last_day perf_eta_of perf_last_day_of state_text_perf state_text
+h_load "$ROOT/bin/crash-daily.sh" hist_lookup hist_perf_last_day perf_eta_of perf_last_day_of state_text_perf
+h_load "$ROOT/bin/lib/health.sh" state_text
 PERF_HIST_KEYS='["start_p50_1d","start_p95_1d","slow_pct_1d","frozen_pct_1d","net_err_pct_1d"]'
 CELL_BREVITY=0
 IOS_PERF_TAIL=""; AND_PERF_TAIL=""; DAY="2026-08-27"

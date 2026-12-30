@@ -85,7 +85,7 @@ h_assert_eq "—" "$out" "⛔ 一侧无值 → 原样委托给 delta_cell 渲染
 
 echo "── 源码断言：两处单元格**确实接上了**（⛔ 函数写了没接上，上面 16 条照样全绿）──"
 # ⚠️ 这一节是本夹具的命门：抽函数出来测，原理上看不见「调用方有没有用它」（盲区①）。
-SRC="$(cat "$ROOT/bin/crash-daily.sh")"
+SRC="$(cat "$ROOT/bin/crash-daily.sh" "$ROOT/bin/lib/health.sh")"
 h_assert_contains "$SRC" 'start_p50)      val="$(mv_ "$1" "$2" perf.p50)"' 'start_p50 分支还在'
 h_assert_contains "$SRC" 'perf_sample_note "$(mv_ "$1" "$2" perf.start_samples)" "$PERF_P50_SAMPLE_MIN"' '⛔ P50 单元格必须调用样本提示'
 h_assert_contains "$SRC" 'perf_sample_note "$(mv_ "$1" "$2" perf.start_samples)" "$PERF_P95_SAMPLE_MIN"' '⛔ P95 单元格必须调用，且用的是 P95 的阈值'

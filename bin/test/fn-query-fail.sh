@@ -27,11 +27,12 @@ load() { # $1=脚本 $2..=函数名
     if [ -n "$src" ] && eval "$src" 2>/dev/null; then :; else echo "  ❌ 抽不到 $fn"; H_FAIL=$((H_FAIL+1)); fi
   done
 }
-load "$D" vlist q qc qdim qdim_nd qhours q1d table_max perf_version_scan resolve_versions qdrill_startup add_alert add_summary
+load "$ROOT/bin/lib/health.sh" vlist q qc resolve_versions
+load "$D" qdim qdim_nd qhours q1d table_max perf_version_scan qdrill_startup add_alert add_summary
 load "$W" main_versions ver_dim ver_dim_nd ver_blame ver_etypes ver_crash dd_fetch tbl_max dd_block
 h_load "$ROOT/bin/lib/common.sh" allver_crashfree
 PROJECT=p DAYS=1 WEEK_DAYS=7 CRASH_DAYS=7 MIN_SESSIONS=1 DIM_TOP=3 DIM_TOP_W=3 DIM_MIN_SESSIONS=200 DIM_MIN_W=200 DD_TOP_N=3
-PERF_WIN_START=2026-12-24 PERF_LCD=2026-12-26 START_P95_RED=2000
+PERF_WIN_START=2026-12-24 PERF_LCD=2026-12-26 START_P95_RED=2000 PERF_SCREENS_MAX=1000
 ISS='[{"plat":"ios","id":"aaaa0000111122223333444455556666"}]'
 
 echo "── ① 每个取数函数：查询失败时⛔ 不踩 ERR，且真的查过 ──"
@@ -89,7 +90,7 @@ HEADER_COLOR=red HEADER_TITLE=t HEADER_SUB=s TIER_N_URGENT=0 TIER_N_WATCH=0 TIER
 DRILL_ELEMS='[]' CARD_NOTES="" WATCH_EXTRA_TABLE="" NOTE_MD=口径 TALLY_MD="" FIX_N_PEND=0 FIX_BLOCK='{"scope":"","lines":[],"ptable":""}'
 DAY=2026-12-28 TS_HM=05:30 WEEK_VERDICT=v WEEK_TAG="" WEEK_N_URGENT=0 WEEK_N_PEND=0 WEEK_N_WATCH=0 WEEK_URGENT='[]' WEEK_WATCH='[]' WEEK_SRC_NOTE=""
 WEEK_CHG_COUNTS="" WEEK_CHG_TABLE="" VERSION_NOTES_MD="" ADOPT_WOW_PLAIN="" WEEK_OWNER_COV="" ADOPT_JSON='[]' CHART_DRILL='[]' DRILL_NOTE="" CHART_P95='[]'
-WEEK_TALLY_MD="" WEEK_NET_MD="" CF_ALL_IOS="" CF_ALL_AND="" ALERTS="" SUMMARY_MD="" NO_URGENT=""
+WEEK_TALLY_MD="" WEEK_NET_MD="" WEEK_MAIN_SCOPE="" ALERTS="" SUMMARY_MD="" NO_URGENT=""
 for f in "$D" "$W"; do
   STMT="$(card_stmt "$f")"
   card() { eval "$STMT"; printf '%s' "$CARD_JSON"; }
@@ -130,7 +131,7 @@ QFAIL_NOTE="$N"; h_assert_absent "$(h_run ind)" "全部在阈值内" "有查询�
 QFAIL_NOTE=""; h_assert_contains "$(h_run ind)" "全部在阈值内" "没有失败：照旧"
 
 echo "── ⑥ 静态：数失败条数之后⛔ 不再有取数（数早了会漏报）──"
-FETCH='bqq (csv|json)|\$\((q|qc|q1d|qdim|qdim_nd|qhours|table_max|perf_version_scan|resolve_versions|qdrill_startup|main_versions|ver_dim|ver_dim_nd|ver_blame|ver_etypes|ver_crash|tbl_max|allver_crashfree|owner_enrich|issue_win_rows) |dd_fetch |fetch-snapshot-bq'
+FETCH='bqq (csv|json)|\$\((q|qc|q1d|qdim|qdim_nd|qhours|table_max|perf_version_scan|resolve_versions|qdrill_startup|main_versions|ver_dim|ver_dim_nd|ver_blame|ver_etypes|ver_crash|tbl_max|allver_crashfree|owner_enrich|issue_win_rows) |dd_fetch |health_fetch |perf_windows_fetch |collect_perf |fetch-snapshot-bq'
 after() { awk '/^QFAIL_NOTE="\$\(bq_fail_note\)"/ {on=1; next} on' "$1" | grep -vE '^ *#' | grep -E "$FETCH" | grep -vE 'sessions-by-version\.sql' || true; }
 for f in "$D" "$W"; do
   h_assert_eq "1" "$(grep -c '^QFAIL_NOTE="$(bq_fail_note)"' "$f")" "$(basename "$f") 只数一次"

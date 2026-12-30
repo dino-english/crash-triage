@@ -24,6 +24,47 @@ CURRENT_STEP="启动"
 # 崩溃率红 / 黄线（原在 crash-daily.sh 顶部；周报的红灯下钻也要判它，故上移到这里）。
 CRASH_RATE_RED="${CRASH_REPORT_CRASH_RATE_RED:-1.0}"        # 崩溃率 红 >1%（拍板）
 CRASH_RATE_YELLOW="${CRASH_REPORT_CRASH_RATE_YELLOW:-0.5}"  # 黄 0.5–1%、绿 <0.5%（待对齐）
+# ANR 率（仅 Android；iOS 系统层无此概念，数据源不产出该 error_type）。
+# ⚠️ 0.47 参考 Google Play 的 Bad Behaviour 门槛，但**口径不同**：
+#    Play 用「用户感知 ANR 率」（日活用户分母），我们用「ANR 事件数 / 会话数」。
+#    取此值只因没有更好的锚且宁可偏严，**不是对齐后的数值**——报告上必须标注不可直接对照。
+ANR_RATE_RED=0.47
+ANR_RATE_YELLOW=0.24
+# crash-free 会话率：**方向与其它指标相反，越大越好**。
+# ⚠️ `traffic_light()` 的语义是「大于红线 → red」，直接套用会把 100% 判成红档且**不会报错**，
+#    只会安静地把最健康的版本标红。因此判定时用「崩溃会话率」（100 − crash-free）这个坏方向值，
+#    与其余指标保持同一套判定语义；展示时才换回 crash-free。
+CRASH_FREE_RED=99.0       # 低于此 → 红（等价：崩溃会话率 > 1.0%）
+CRASH_FREE_YELLOW=99.5    # 低于此 → 黄（等价：崩溃会话率 > 0.5%）
+NET_ERR_RED=1.0           # 接口错误率 红 >1%（需求对齐）；黄 0.5–1%、绿 <0.5%（待对齐）
+NET_ERR_YELLOW=0.5
+SLOW_FRAME_RED=50         # 慢帧占比 红 >50%（拍板）；黄 30–50%、绿 ≤30%（待对齐）
+SLOW_FRAME_YELLOW=30
+FROZEN_RED=1.0            # 冻结率 红 >1%（拍板）；黄 0.5–1%、绿 <0.5%（待对齐）
+FROZEN_YELLOW=0.5
+START_P95_RED=2000        # 启动 P95 红 >2000ms（拍板）；黄 1500–2000、绿 ≤1500（待对齐）
+START_P95_YELLOW=1500
+# 性能表停更判定：最新数据离跑批超过这么多天才算停更（⛔ 不跟着判灯窗口走，见 crash-daily.sh 的 PERF_DAYS）
+PERF_STALE_DAYS="${CRASH_REPORT_PERF_STALE_DAYS:-3}"
+# 启动 P95 的样本下限：n<20 时 P95 退化成最大值（实测依据见 crash-daily.sh 的 PERF_P50_SAMPLE_MIN）
+PERF_P95_SAMPLE_MIN="${CRASH_REPORT_PERF_P95_SAMPLE_MIN:-20}"
+# 慢帧 / 冻结的平台整体值样本下限（SCREEN_TRACE 条数）。与 perf-screens.sql 的单页 HAVING 20 同量级，
+# 平台整体动辄上万条，这条只挡「新版刚放量只有几条」的情形。
+PERF_FRAMES_SAMPLE_MIN="${CRASH_REPORT_PERF_FRAMES_SAMPLE_MIN:-20}"
+# 小样本会话数阈值：**版本级**会话数低于此值 → 单元格追加「⚠️」，
+# 且**告警判定回退到会话量最大的版本**（change crash-alert-sample-fallback）。
+# 改为可配是为了能验证「稳态等价性」——调低它即可模拟「最新版样本充足」的常态。
+#
+# ⛔ **213 不是拍脑袋，是从最严的比率阈值推出来的**（2026-09-05，原值 30 是拍板的）：
+#    一个比率指标要能回答「有没有超过阈值 t」，样本量至少得让**单个事件**落在 t 附近，
+#    即 n ≥ 1/t。当前最严的是 ANR_RATE_RED = 0.47% → n ≥ 100/0.47 ≈ 213。
+#    2026-09-04 实测反例：Android 1.6.0 有 45 个会话，1 个 ANR 就是 2.22%——是阈值的 4.7 倍。
+#    **该样本量下这个指标只能读出 0% 或 ≥2.2%，无法表达「刚好在阈值上」**，
+#    于是它恒为 0.00% 而看起来「健康」，把真正超标的 1.5.6（0.77%）挤出了判定。
+# ⚠️ 对崩溃率（红线 1.0% → 只需 100）而言 213 偏严。**刻意用单一常量**：
+#    design D1 已否决「每个指标各用自己的判据」（会引入 6 套判据），而偏严的方向是安全的
+#    ——它只会让判定对象从「几乎没人用的新版」挪到「用户实际在跑的版本」。
+SAMPLE_SESSION_MIN="${CRASH_REPORT_SAMPLE_SESSION_MIN:-213}"
 # 三档分档阈值（design D1 / Q2）。2026-10-11 用生产近 16 轮 L1 回测：按 2 / 5 每天紧急约 1–4 条，
 # 不天天空也不天天满；设 8 则长期未修几乎从不触发。⚠️ 判的是**报告版本集内 FATAL 受影响安装**。
 TIER_NEW_MIN="${CRASH_REPORT_TIER_NEW_MIN:-2}"     # 新增 / 回归 / 暴涨 issue 进 🚨 的 7 天台数下限
