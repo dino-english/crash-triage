@@ -119,7 +119,7 @@ $STATE/                          # ${XDG_STATE_HOME:-~/.local/state}/crash-triag
 ├── audit/                       审计事件流，每次跑批一个 JSONL（查询的表、行数、耗时、退出码都在这里）
 ├── publish/                     每次运行 rm -rf 重建的投递目录
 ├── diag/                        技术诊断（change crash-tech-diagnostics），见下表
-│   ├── hourly.jsonl / beat.jsonl / alerted.json / hits.jsonl / last-*.json（含 last-card-recheck.json）   L0 每小时告警
+│   ├── hourly.jsonl / beat.jsonl / alerted.json / hits.jsonl / evals.jsonl / last-*.json（含 last-card-recheck.json）   L0 每小时告警
 │   ├── coverage-posthog.json                                                   L0 的覆盖（coverage.json 是 12-20 前 GA4 的，不再读写）
 │   └── daily.jsonl / daily-beat.jsonl / daily-coverage-posthog.json（daily-coverage.json 同上）   L1 / L2 的日聚合
 ├── path.env                     setup.sh 探测生成（只有 PATH），install.sh / update.sh 每次覆写
@@ -229,10 +229,10 @@ CRASH_REPORT_NO_DELIVER=1 bash bin/crash-daily.sh
 # ⚠️ 整跑要 5 分钟以上。别给它设短超时——进程被信号杀掉会触发 ERR trap，
 #    把「被杀」当成故障告警发出去（2026-08-20 因 2 分钟超时误报进群）。
 
-# 单条 SQL 手工验证（脚本用 sed 替换占位符再喂 bq）
-sed -e "s|{{TABLE}}|dino-english-497507.firebase_performance.com_prime_dino_english_IOS|g" \
-    -e "s|{{DAYS}}|3|g" -e 's|{{VERSIONS}}|"1.5.4"|g' \
-    bin/sql/perf-screens.sql | bq query --use_legacy_sql=false --format=csv
+# 单条 SQL 手工验证（占位符走 q_render，漏传当场失败；先 --dry_run 看扫描量，再去掉它真跑）
+. bin/lib/query.sh; SQL_DIR=bin/sql
+q_render perf-screens.sql LIMIT=10 TABLE=dino-english-497507.firebase_performance.com_prime_dino_english_IOS \
+    LCD_START=2026-12-17 LCD_END=2026-12-19 VERSIONS='"1.5.4"' | bq query --use_legacy_sql=false --dry_run
 
 # 装机 / 换机后重探工具路径（换过 node/brew 位置后必须重跑，否则 cron job 起不来）
 bash bin/setup.sh

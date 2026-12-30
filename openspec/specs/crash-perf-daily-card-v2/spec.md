@@ -67,7 +67,7 @@
 #### Scenario: 阈值集中可配
 
 - **WHEN** 需要调整某指标红/黄档阈值
-- **THEN** 只须改脚本顶部一处常量（如 `CRASH_RATE_RED`、`NET_ERR_RED`）
+- **THEN** 只须改 `bin/lib/common.sh` 一处常量（如 `CRASH_RATE_RED`、`NET_ERR_RED`）
 - **AND** 着色判定 MUST 读取常量而非散落硬编码
 
 #### Scenario: 空值不误判

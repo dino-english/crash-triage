@@ -667,7 +667,7 @@ fi
 MIN_SESSIONS="${CRASH_REPORT_MIN_SESSIONS:-5}"
 WEEK_DAYS="${CRASH_REPORT_WEEK_DAYS:-7}"
 # WoW / 环比基准的时间下界。⚠️ 必须定义在**所有取数与渲染之前**——4b 崩溃侧环比与
-# 5b 性能段都用它，首版定义在 5b 附近，4b 处报 unbound variable（check-scripts 第 9 项已能拦下）。
+# 5b 性能段都用它，首版定义在 5b 附近，4b 处报 unbound variable（check-scripts 第 7 项已能拦下）。
 WOW_CUT="$(day_ago 4)"   # 基准只认至少 4 天前的记录——同日/隔夜重跑不是「上周」
 # TOP N 下钻（change crash-issue-drilldown）。⚠️ 常量必须定义在**取数步骤之前**——
 # 首版放在渲染函数区（文件后半），取数处引用时报 unbound variable（2026-08-24 实测）。
@@ -1798,7 +1798,7 @@ fi
 
 # 🚨 每条三窗并排约 3 KB，一行次数约 1.3 KB，卡片上限 30 KB：先按前 6 条并排组，装不下就少并排一条，
 # 直到装得下。⛔ 不写死条数——周报其他段落本身就占一半，6 条时已经超限。
-# 6+ = 带健康度的「全部指标」面板（约 4 KB）；装不下先去掉它，再少并排紧急项。
+# 6+ = 带健康度的「全部指标」面板（约 5 KB）；装不下先去掉它，再少并排紧急项。
 for WIN_MAX in 6+ 6 5 4 3 2 1 0; do
 CARD_JSON="$(jq -n --argjson winmax "${WIN_MAX%+}" --arg hshort "$([ "$WIN_MAX" = 6+ ] || echo "卡片放不下「全部指标」，见完整报告第二节")" \
   --arg hc "$HEADER_COLOR" --arg ht "📊 崩溃周报 · ${DAY:5} ${TS_HM} · ${WEEK_VERDICT}" \

@@ -11,7 +11,7 @@
 ```
 bin/lib/core/*.sh                          纯函数：format 格式化 / verdict 阈值 / version 版本挑选 / cache 缓存判定 /
                                            tier 分档 / owner 归属 / fixrelease 发版判定 / diag 技术诊断 / window 三个时间窗
-bin/lib/common.sh                          外壳层共享：step / alert_once / err_stack / on_err / fail
+bin/lib/common.sh                          外壳层共享：step / alert_once / err_stack / on_err / fail，以及 L1 / L2 共用的红黄线和样本下限
 bin/lib/bq.sh                              外壳层：bqq（bq 查询唯一通道，等价性缓存在此）、bq_fail_note（本轮失败几条）
 bin/lib/windows.sh                         外壳层：三个时间窗与 Firebase 控制台数据的取数
 bin/lib/health.sh                          外壳层：📈 健康度的取数、判灯、组数（L1 / L2 共用）；q / qc / mv_ / state_text 也在这里
@@ -69,7 +69,7 @@ bin/crash-{daily,weekly}.sh                编排（imperative shell）
 `CRASH_REPORT_BQ_CACHE=<目录>` 按 SQL 哈希冻结数据——**生产禁用**。
 取数已全部收口到 `bqq`（`bin/lib/bq.sh`，2026-08-23 起——此前 `crash-weekly.sh` 十处直连
 绕过缓存，L2 只能做「数字盲比对」验结构），三个取数进程（L1 / L2 / `fetch-snapshot-bq.sh`）
-各自 source + `bq_init`。新增直连会被 `check-scripts.sh` 第 6 项 lint 当场拦下。
+各自 source + `bq_init`。新增直连会被 `check-scripts.sh` 第 5 项 lint 当场拦下。
 
 ## 架构要点
 
@@ -83,7 +83,7 @@ bin/crash-{daily,weekly}.sh                编排（imperative shell）
 | 台账 | `bin/render-ledger.sh` 生成 markdown → `bin/md2docx.py` 通用转换（结构照搬 + 状态词按语义上色 + 引用块转高亮框 + 表格斑马纹），由 L2 的 `sync_ledger()` 定点写入 |
 | 索引 / 周报 | `bin/md2docx.py` 同款转换（2026-08-18 起四份产物配色统一） |
 
-配色常量集中在 `crash-daily.sh` 顶部：`XC_HEAD`（表头蓝底）/ `XC_ZEBRA`（偶数行灰底）/ `XC_HILITE`（最新版列黄底）。
+配色常量集中在 `crash-daily.sh` 的 DocxXML 渲染一节：`XC_HEAD`（表头蓝底）/ `XC_ZEBRA`（偶数行灰底）/ `XC_HILITE`（最新版列黄底）。
 
 写 XML 时两条铁律：**结构标签不能转义、字段值必须转义**（把整行喂给转义函数会让 `<tr><td>` 变成字面文本，飞书渲染出一张空表）；**`<span>` 不能嵌套**（正则上色时要跳过已有标签内的文本）。
 
@@ -133,7 +133,7 @@ L2 拆两层，**数据不依赖模型**：
 日报**三段全部按版本过滤**，只统计最新 2 个版本，每个数字按版本分列，**不输出跨版本合计**。
 
 - **版本清单唯一源 = `firebase_sessions` 活表**，按版本号 `sort -V` 取最新 N 个（不是会话量排序）。
-- ⛔ **不设会话数门槛**（2026-08-22 起，`MIN_SESSIONS` 由 5 中和为 1，常量本身仍在 `crash-daily.sh:108`；`resolve_versions()` 还在替换 `{{MIN_SESSIONS}}`，但 `latest-versions.sql` 里已无该占位符，是一次空转替换。别与维度表的 `DIM_MIN_SESSIONS=200` 混淆，那个还在用）：门槛会把**刚开始放量或已被叫停的新版**
+- ⛔ **不设会话数门槛**（2026-08-22 起，`MIN_SESSIONS` 由 5 中和为 1，常量本身仍在两个入口脚本里，周报的默认值还写着 5，但同样不生效；`resolve_versions()` 还在替换 `{{MIN_SESSIONS}}`，但 `latest-versions.sql` 里已无该占位符，是一次空转替换。别与维度表的 `DIM_MIN_SESSIONS=200` 混淆，那个还在用）：门槛会把**刚开始放量或已被叫停的新版**
   静默剔除。实测 Android 1.5.4 停止上报后（1d 会话 1 个），「最新 2 版」自动滑到 1.5.3/1.5.1，
   **卡片上一个字都没说 1.5.4 存在过**——而放量被叫停正是最该看见的事。
   小样本改由 `SAMPLE_SESSION_MIN` 在单元格打「⚠️」**标出来而不是藏起来**。
@@ -299,7 +299,7 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 最差页仍取、仍呈现，⛔ 不着色不判灯——单页长期超标会让灯天天红（Android Splash 87.8% vs 平台 43.6%）。
 ⚠️ 冻结值 ⛔ 不走 `pct()`：它格式化到 1 位小数，0.51 → 0.5 正好压在黄线上被判绿。
 
-**告警判定版本**：默认最新版；**最新版会话数低于 `SAMPLE_SESSION_MIN`(30) 时回退为该端会话量最大的版本**
+**告警判定版本**：默认最新版；**最新版会话数低于 `SAMPLE_SESSION_MIN`（213，09-05 前是 30）时回退为该端会话量最大的版本**
 （2026-08-22 起，change `crash-alert-sample-fallback`）。上一版与主力补充列平时只着色不告警（既定事实拦不了发版）。
 
 - **为什么加回退**：固定判定最新版的前提是「最新版代表线上」。新版刚放量时这个前提不成立，
@@ -309,8 +309,8 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 - ⛔ **回退必须在摘要行说明**：换了判定对象却不说，比漏报更难排查（数字对得上、版本对不上）。
   读者看到的是「最新版是 1.5.4，为什么在报 1.5.3」，必须当场解释。
 - ⚠️ **判据是 `adopt.sessions`，即 `DAYS=1` 的会话数，不是崩溃段那个 7 天窗口**——
-  赋值链：`DAYS=1`(:96) → `resolve_versions()`(:504) → `AND_VER_CSV`(:511) → `collect_window` 第 8 参 → `vsess`(:608) → `adopt.sessions`(:629) → `alert_ver()`(:784)。
-  两个窗口会给出相反结论：实测 2026-08-23，Android 1.5.4 的 **7 天**会话 46（≥30 → 不回退，判定它自己、ANR 0.00% 绿档），
+  赋值链：`DAYS=1` → `resolve_versions()`（`bin/lib/health.sh`）→ `AND_VER_CSV` → `collect_window` 第 8 参 → `vsess` → `adopt.sessions` → `alert_ver()`。
+  两个窗口会给出相反结论：实测 2026-08-23（当时阈值是 30），Android 1.5.4 的 **7 天**会话 46（≥30 → 不回退，判定它自己、ANR 0.00% 绿档），
   而 **1 天**会话只有 10（<30 → 回退到 1.5.3、ANR 0.693% 红档）。**看错窗口就会把「会不会告警」判反。**
 - 判据统一用**会话数**，作用于全部 6 项告警指标。性能指标的真实样本量是 trace/screen 样本数而非会话数，
   但两者同向，且性能指标已有自身的「样本不足 → 空值 → 不告警」保护。
@@ -329,7 +329,7 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 | 1.5.3 | 0.693% 🔴 49/7068 | **0.884%** 🔴 36/4071 |
 | 1.5.1 | 1.011% 🔴 10/989 | 1.125% 🔴 7/622 |
 
-最新版 ANR 为 0，只因它 1 天会话 10 个 < 30 才回退到 1.5.3 而报红；放量涨过 30 就不红了。
+最新版 ANR 为 0，只因它 1 天会话 10 个 < 30（当时的阈值，现为 213）才回退到 1.5.3 而报红；放量涨过阈值就不红了。
 
 但**红是真的，不是分母选错造成的假象**：换成更接近 Play 的「受影响安装 / 设备数」口径，1.5.3 从
 0.693% 涨到 **0.884%**——设备数远小于会话数，而受影响安装与事件数接近。所以
@@ -357,7 +357,7 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 - **最差页**：慢帧、冻结各取各的，从全部页面（样本 ≥ 20）里排。2026-12-30 前「冻结最差页」取的是慢帧最差那一页的冻结率（登记 F87）；周报文档性能表的「冻结率（最差页）」同日改好，格子里带页面名。
 - ⚠️ `bq query` 默认只回 100 行且不报错。要取全部页面必须设 `BQ_MAX_ROWS`。
 - 渲染：`bin/lib/health.sh` 的 `health_data` 判定并组 JSON，`core/window.sh` 的 `health_card_defs` 只摆放；两份报告的卡片和群消息文字版同一份数据。
-- **周报的差别只有三处**：① 判近 7 天会话量第一的主力版本（`main_versions` 第一行），其余主力版本在下面的「📱 主力版本」表，不出「最新版」一行；② 底色只管健康度，周报没有超线告警；③ 7 天的崩溃类数字直接用主力版本表那次查询的结果，⛔ 不另查（窗口锚在跑批时刻，两次会差几个会话）。
+- **周报的差别**：① 判近 7 天会话量第一的主力版本（`main_versions` 第一行），其余主力版本在下面的「📱 主力版本」表，不出「最新版」一行；② 底色只管健康度，周报没有超线告警；③ 7 天的崩溃类数字直接用主力版本表那次查询的结果，⛔ 不另查（窗口锚在跑批时刻，两次会差几个会话）；④ 版本号旁的小样本 ⚠️ 看 7 天会话（和底色同窗），日报看 1 天；⑤ 性能没有数据时原因写得较粗（没有日报的 `state_text_perf`）。
 - 卡片超过大小上限（`card_fits`，28.5 KB）时，先去掉「全部指标」面板（约 5 KB，写明去哪看），再少并排 🚨 条目。日报平时约 24 KB 放得下；周报段落多，2 条紧急项时带面板就有 30 KB，而近 5 周每周有 2～5 条，估计多数周放不下，所以周报文档第二节固定带三个时间窗的完整表。
 
 ### 三个时间窗：次数和台数怎么和 Firebase 对上（2026-12-29，change `crash-card-firebase-windows`）
@@ -406,12 +406,12 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 所以**斑马纹是文档独有能力**（DocxXML 的 `<td background-color>`），卡片对齐不了；卡片能与文档一致的只有文字颜色（同一套 `traffic_light()` 判定）。
 
 **2026-10-11 实发验证的其余组件**（change `crash-report-attention-tiers`）：
-- `column_set` 支持 `background_style` 色底（`red-50` / `orange-50` / `grey-50` / `blue-50`，主题自适应枚举）——🚨 条目和日报健康度用它做色底块。
+- `column_set` 支持 `background_style` 色底（`red-50` / `orange-50` / `grey-50` / `blue-50`，主题自适应枚举）——🚨 条目和健康度用它做色底块。
 - `button`（`behaviors:[{type:"open_url"}]`）可用——🚨 条目的「堆栈」直达。
 - `collapsible_panel` 可用；⛔ **`{tag:"table"}` 不能放进折叠面板**（飞书拒发 `ErrCode 200621 ... not supported tag: table`）。
 - **markdown 块里的表格语法**（`| a | b |\n|---|---|`）渲染为表格、**链接可点**、可进折叠面板——面板内要「对齐成列 + 能点 id」就用它。
-  ⛔ **一张卡最多 5 张表，markdown 表格也算**，超了报 `ErrCode 11310 card table number over limit`、整张拒收（2026-12-30 实发：8 / 7 / 6 张都拒收，4 张一直能发）。
-  日报固定占 4 张（修复明细、问题盘点、观察、说明），健康度的明细因此用 `column_set` 分栏对齐，不用表格。计数函数 `card_tables`（`bin/lib/card.sh`），整跑日志会打出张数（登记 F88）。
+  ⛔ **一张卡最多 5 张表，markdown 表格也算**，超了报 `ErrCode 11310 card table number over limit`、整张拒收（2026-12-30 实发：8 / 7 / 6 张都拒收，5 张、4 张能发）。
+  日报固定占 4 张（修复明细、问题盘点、观察、说明）；⛔ 周报正好 5 张（问题盘点、修复明细、本周变化、观察、主力版本），已到上限，再加一张就拒收。健康度的明细因此用 `column_set` 分栏对齐，不用表格。计数函数 `card_tables`（`bin/lib/card.sh`），夹具守着两份报告的张数，日报整跑日志会打出张数（登记 F88）。
   ⚠️ `im +messages-mget` 读回时 markdown 表格里的链接被压平成文本——读回看不到 ≠ 点不了，可点性只能在客户端点。
 - header `subtitle` / `text_tag_list` 可用；`chart` 横向条形 + `markLine` 被接受（深色模式下的参考线颜色未实测）。
 - **`chart` 一律给固定 `height`（px），⛔ 不用 `auto`**（2026-12-22）：官方图表组件文档写明 `auto` 按 `aspect_ratio` 算高，手机默认 1:1、电脑 16:9，所以手机上 3 根柱子的下钻图会撑满一个和卡片同宽的正方形。条形图按柱数算：柱数 × 32 + 72（3 根 168px，启动下钻上限 8 根 328px）；周报启动 P95 折线图 240px。给了 px 时 `aspect_ratio` 失效。读回在 `property.heightValue`（`{"type":"pixels","value":168}`）。夹具 `bin/test/fn-chart-height.sh`、`fn-week-card.sh` ⑤。
@@ -475,8 +475,8 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 - **跨版本合计数必须给版本构成**：`crash-issues-all.sql` 增版本聚合（`ARRAY_AGG(STRUCT(version,n))`，
   走嵌套结构⛔ 不塞进带分隔符的字符串）。⚠️ 只在跨版本时出括注，单版本时与主数字重复只增噪音。
   ⚠️ `users` 是去重安装数，**跨版本不可相加**，故版本维度只给事件数。
-- **卡片的 crash-free 分两组**（日报 `health_md`，12-29 起）：先是「全版本 crash-free」的用户、会话两行，答「整体健不健康」；
-  下面一行「crash-free（会话）」是判定版本的，答「新版发得怎么样」。能直接和 Firebase 控制台对的是全版本**用户**口径。
+- **卡片的 crash-free 分两组**（日报周报共用 `bin/lib/health.sh` + `core/window.sh`，每端一个色底块）：上面是全部版本的三个时间窗（大字 = 用户口径，小字 = 会话口径），答「整体健不健康」；
+  下面的结论和「全部指标」是判定版本的，答「新版发得怎么样」。能直接和 Firebase 控制台对的是全版本**用户**口径。
   ⚠️ 新版刚放量时最新版比率基于个位数会话，**没有统计意义**——只给它会让读者把小样本值当作整体健康。
 - ⛔ **灰度关联做不了**：实测近 30 天 201 个崩溃事件中 `remote_config_feature_rollouts`
   **一条都没有**（字段存在但恒空）。要用它得先确认客户端是否在用 Remote Config rollouts 并正确上报。
@@ -525,7 +525,7 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 | 1576 | `xml_table()` | `$ROW_DEFS`（别名 → DOC） |
 
 ⚠️ 别名那 3 处**不会因为改 `ROW_DEFS_DOC` 的名字而报错**，只会静默拿到空集合。
-`crash-daily.sh:1270` 的注释写着「三个调用点」，指的是显式那 3 处，别当成全部。
+`crash-daily.sh` 里 `md_table_doc` 的注释写着「三个调用点」，指的是显式那 3 处，别当成全部。
 **这里踩过**：第一次实施漏了 markdown 文档那条路径，文档的「二、版本对照」段被卡片形态覆盖成 6 行。
 **卡片敢砍到 6 行的前提正是文档保持完备**——拆共享常量前先 `grep -n` 数清调用点。
 

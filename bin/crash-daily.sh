@@ -103,7 +103,7 @@ ARCHIVE_FILE="${CRASH_REPORT_ARCHIVE:-$STATE/report-index.jsonl}"
 ARCHIVE_DAILY_KEEP="${CRASH_REPORT_ARCHIVE_DAILY_KEEP:-30}"   # 索引页里日报归档表渲染多少行（文件本身不截断）
 DRY_RUN="${CRASH_REPORT_DRY_RUN:-0}"
 DAYS="${CRASH_REPORT_DAYS:-1}"
-# 性能窗口：firebase_performance 每日批量同步滞后约 2 天，DAYS=1 在每天 07:00 跑必然空表，故独立于 DAYS。
+# 性能窗口：firebase_performance 每日批量同步滞后约 2 天，DAYS=1 在每天 08:30 跑必然空表，故独立于 DAYS。
 # 2026-12-30 起 3 天 → 7 天（change crash-card-health-windows）：与崩溃同窗，判灯、下钻、文档对照表都是这一个窗口。
 PERF_DAYS="${CRASH_REPORT_PERF_DAYS:-7}"
 # ⛔ 下面两个判断**不跟着 PERF_DAYS 走**，各自保持 3 天：
@@ -142,10 +142,10 @@ MAX_VERSION_COLS="${CRASH_REPORT_MAX_VERSION_COLS:-4}"  # 最新 N 版 ∪ 主�
 #    （实测长文案已经被截成「⚠️ 数据未同步（截至...」），故单元格一律走 CELL_BREVITY 短文案。
 CARD_VERSION_COLS="${CRASH_REPORT_CARD_VERSION_COLS:-3}"
 
-# ── 阈值红绿灯（R3 / D5）：脚本顶部集中可配常量 ────────────────────────
+# ── 阈值红绿灯（R3 / D5）：红黄线在 common.sh，这里只放日报独有的 ────────────────────────
 # 红档 = 已拍板；黄/绿 = explore 建议值落地，全部显式标注「待对齐」。
 # 判定统一走 traffic_light()（>红=🔴；>黄=🟡；否则🟢），命中红档才出告警，黄档仅注释待对齐。
-# 判定对象 = **最新版**（上一版与主力补充列只展示不告警，design D8）。
+# 判定对象 = **最新版**，会话数不足 SAMPLE_SESSION_MIN 时回退到会话最多的版本（其余列只展示不告警，design D8）。
 # 崩溃率 / ANR / crash-free / 慢帧 / 冻结 / 启动 P95 / 接口错误率的红黄线和样本下限都在 bin/lib/common.sh（L1 / L2 共用，⛔ 只定义一处）
 # 三档分档阈值 TIER_NEW_MIN / TIER_LONG_MIN 在 bin/lib/common.sh（L1 / L2 共用）。
 # 性能版本退化进 🚨 的门槛（design Q3）：判定版本比上一版差 ≥ 此百分比，且判定版本已达黄档、两版样本过闸门。
@@ -2191,7 +2191,7 @@ NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本
   "$PERF_DAYS"  "$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL")" \
   "$DAYS"       "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$DAYS" "$ADOPTION_UNTIL")" \
   "$CRASH_DAYS" "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$CRASH_DAYS" "$CRASH_UNTIL")" "$SESS_FALLBACK_NOTE")"
-# 观察面板里的影响集中等行：💚 全版本 crash-free 已在 📈 健康度的两栏里，⛔ 不重复
+# 观察面板里的影响集中等行：💚 全版本 crash-free 已在 📈 健康度里，⛔ 不重复
 WATCH_EXTRA="$(printf '%s\n' "$CARD_FOCUS" | grep -v '^💚' | grep -v '^$' || true)"
 # 面板里统一用表（用户 2026-10-11）：影响集中 / 归因 / 放量等行转成「项 | 内容」两列表，按第一个全角冒号拆。
 # 没有冒号的说明行（前后台摘要）整行进「内容」列，「项」写「说明」。⚠️ awk 按字节找「：」，对 UTF-8 是安全的
@@ -2207,7 +2207,7 @@ fi
 
 # 🚨 每条三窗并排约 3 KB，一行次数约 1.3 KB，卡片上限 30 KB：先按前 6 条并排组，装不下就少并排一条，
 # 直到装得下。⛔ 不写死条数——周报其他段落本身就占一半，6 条时已经超限。
-# 6+ = 带健康度的「全部指标」面板（约 4 KB）；装不下先去掉它，再少并排紧急项。
+# 6+ = 带健康度的「全部指标」面板（约 5 KB）；装不下先去掉它，再少并排紧急项。
 for WIN_MAX in 6+ 6 5 4 3 2 1 0; do
 CARD_JSON="$(jq -n --argjson winmax "${WIN_MAX%+}" --arg hshort "$([ "$WIN_MAX" = 6+ ] || echo "卡片放不下「全部指标」，7 天的数见完整报告")" \
   --arg hc "$HEADER_COLOR" --arg ht "$HEADER_TITLE" --arg hs "$HEADER_SUB" \

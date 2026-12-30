@@ -1,6 +1,6 @@
 -- 天级单日值（日历日锚定）：启动 P50/P95 + 慢帧/冻结平台级帧占比 + 接口错误率，供 DoD/WoW/sparkline 取数。
 --
--- 口径与滚动窗口展示值（perf-traces/perf-screens/perf-network 的 3 天窗）显式分离（D2）：
+-- 口径与滚动窗口展示值（perf-traces/perf-screens/perf-network 的 7 天窗）显式分离（D2）：
 -- 整日单值，字段带 _1d。{{TABLE}}=perf 表；{{DAY}}=**完整日日期**（YYYY-MM-DD，由 last_complete_day() 算出）。
 -- ⛔ 不再用「距今 N 天」偏移（change crash-data-completeness）：表的最后一个日历日恒为 7 小时残日，
 -- 按 MAX(DATE(event_timestamp)) 取「最新可用单日」正好取中它，于是 DoD 拿 7 小时切片去比完整天。

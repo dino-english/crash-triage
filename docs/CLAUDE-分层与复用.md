@@ -58,7 +58,7 @@ L1 叫 `qdim` / `qc`，L2 叫 `ver_dim` / `ver_crash` / `ver_blame` / `ver_etype
 同类还有：
 - **CSV 解析**：L1 走 `md_csv_table` 的 Python `csv.reader`，L2 走 `csv2tsv`（2026-08-24 新加）。两份实现、同一个目的。⚠️ 分歧期间 L2 用 `awk -F,` 裸切，把 1 个事件渲染成了 11。
 - **维度 / 归因渲染**：L1 `dim_csv` + `blame_csv`，L2 `dims_md` + `blame_md`。同源数据两套渲染器。
-- ~~`day_ago`~~ 已于 2026-08-24 收口到 `bin/lib.sh`（被 `check-scripts` 第 3 项当场拦下）。
+- ~~`day_ago`~~ 已于 2026-08-24 收口到 `bin/lib.sh`（被 `check-scripts` 第 4 项当场拦下）。
 
 ### ② 单点复杂（不是重复，拆了也不变短）
 
@@ -80,7 +80,7 @@ CLAUDE.md 记着：
 
 ## 检测盲区
 
-`check-scripts.sh` 第 3 项只抓**同名**函数出现在多个文件。上面 ① 里的重复**全部改了名**，因此：
+`check-scripts.sh` 第 4 项只抓**同名**函数出现在多个文件。上面 ① 里的重复**全部改了名**，因此：
 
 - ⛔ `qdim` vs `ver_dim`、`md_csv_table` vs `csv2tsv`、`dim_csv` vs `dims_md` —— **lint 一个都抓不到**
 - ⛔ prompt 与 bash 的重复（`FACT_CACHE_POLICY`）跨语言，更抓不到；唯一手段是产物断言 `assert-fact-cache.sh`
@@ -136,3 +136,4 @@ CLAUDE.md 记着：
 
 **结论：现在两个都不做。** A 只换来导航方便、复杂度不降，而 README 已给了按分节标题 `grep` 定位的办法；B 的前置（三渲染冻结基线 + 逐分支对照）仍没有。
 触发条件：有人真接手维护，或要大改日报某一块时，把那一块连同夹具搬进 `bin/lib/`（按需收口，每次一块、各走一次等价性）。
+**12-30 已这样做过一次**：周报要用日报的 📈 健康度，取数、判灯、组数连同夹具搬进 `bin/lib/health.sh`，红黄线搬进 `common.sh`；同缓存对照，日报的卡片、文档、群消息逐字节不变。

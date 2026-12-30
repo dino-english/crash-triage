@@ -109,14 +109,14 @@ issue_card_defs() {
 JQ
 }
 
-# 日报 📈 健康度（change crash-card-health-windows）。卡片和群消息文字版都从同一份数据出，⛔ 不各写一份（F35）。
-# 数据由 crash-daily.sh 的 health_data 组好，每端一个对象：
+# 📈 健康度，日报周报共用（change crash-card-health-windows）。卡片和群消息文字版都从同一份数据出，⛔ 不各写一份（F35）。
+# 数据由 bin/lib/health.sh 的 health_data 组好，每端一个对象：
 #   {name, ver, note, newest, wins:[{k,u,s}], items:[{name,st,val,hint,why}], crash:{head,rows}, perf:{head,rows}, worst, stale, same30}
 #   stale = 这一端性能数据停更的说明（空 = 没停更）；有它就不给蓝底
 #   st = red / yellow / green / miss，判定在 health_data 里走 traffic_light，⛔ 这里只摆放、不判定。
-#   health_elems($foot)   → 卡片元素数组：每端一个色底块（三个窗口 + 结论），下面一个收起的「全部指标」面板
+#   health_elems($foot; $short) → 卡片元素数组：每端一个色底块（三个窗口 + 结论），下面一个收起的「全部指标」面板；$short 非空时面板换成这句话
 #   health_plain($foot)   → 群消息用的 markdown
-# 底色：蓝 = 都正常，橙 = 有偏高，红 = 有亮红，灰 = 有指标没取到且其余正常。⛔ 全版本的数字不判灯、不上色。
+# 底色：蓝 = 都正常，橙 = 有偏高，红 = 有亮红，灰 = 有指标没取到、或性能停更，且其余正常。⛔ 全版本的数字不判灯、不上色。
 health_card_defs() {
   cat <<'JQ'
   def hgrey($s): "<font color='grey'>" + $s + "</font>";
@@ -139,7 +139,7 @@ health_card_defs() {
   def hbottom: if .ver == "" then "⚠️ 没有判定版本，只有全部版本的数" else
     hverdict as $v | ([ "**\(.ver)**\(.note)　" + $v.t ] + $v.lines + (if .newest == "" then [] else [hgrey(.newest)] end)) | join("\n") end;
   def htable: "| " + (.head | join(" | ")) + " |\n|" + ([ .head[] | "---|" ] | join("")) + "\n" + ([ .rows[] | "| " + join(" | ") + " |" ] | join("\n"));
-  # 卡片里的明细用分栏对齐，⛔ 不用表格：一张卡最多 5 张表（markdown 表格也算），其余段落已用 4 张，超了整张卡拒收（F88）。
+  # 卡片里的明细用分栏对齐，⛔ 不用表格：一张卡最多 5 张表（markdown 表格也算），其余段落日报已用 4 张、周报已用 5 张，超了整张卡拒收（F88）。
   # 每行靠换行对齐，格子里 ⛔ 不放会折行的长文；小字号是为了手机上「crash-free 会话」不折行。
   def hgrid: . as $g | {tag:"column_set", flex_mode:"none", horizontal_spacing:"6px", columns:[ range($g.head | length) as $i
     | {tag:"column", width:"weighted", weight:(if $i == 0 then 3 else 2 end), elements:[{tag:"markdown", text_size:"notation",

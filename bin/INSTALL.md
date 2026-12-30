@@ -155,7 +155,6 @@ bash bin/setup.sh                        # 两个路径都不用设，setup 自�
 | `CRASH_REPORT_DIAG_ALERT_CHAT_ID` | 否 | L0 诊断告警的投递目标（`ou_` 私聊或 `oc_` 群）。⚠️ **只从 `$STATE/local.env` 读**，命令行 / wrapper 里设了也会被忽略；未设置 → L0 照常计算、不投递，⛔ 不回落 `CRASH_REPORT_CHAT_ID`。生产机填日报群 `oc_655033f1f85fa04f9eac25d56f056fc9`（维护者 2026-11-27 定；11-26 ～ 11-27 试运行期间是「Dino AI 客服测试」群，只是测试用）。开发机填维护者 `ou_` 私聊 |
 | `AGENT_CMD` | 否 | L2 用的 agent 命令，默认 `claude`；可换 cursor / codex |
 | `CRASH_REPORT_VERSION_COUNT` | 否 | 日报统计的**最新版本个数**，默认 `2` |
-| `CRASH_REPORT_MIN_SESSIONS` | 否 | 版本候选门槛（低于此会话数的版本不进清单），默认 `5` |
 | `CRASH_REPORT_MAX_VERSION_COLS` | 否 | 卡片版本列上限（最新 N 版 ∪ 主力 2 版），默认 `4` |
 | `DOC_INDEX_ID` | 否 | 索引页文档 **URL**（或 token）。设了就每天原地覆盖、URL 固定；不设则每天新建一份 |
 | `CRASH_REPORT_DOC_URL_BASE` | 否 | 索引页传裸 token 时用它拼回 URL；直接传完整 URL 则不需要 |

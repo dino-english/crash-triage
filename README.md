@@ -86,17 +86,17 @@ bash bin/check-scripts.sh                           # 改完脚本必跑，全�
 
 | 想改的 | 位置 | 改之前先读 |
 |---|---|---|
-| 告警阈值（崩溃率、ANR 率、慢帧等红黄线） | 崩溃率在 `bin/lib/common.sh`（日报周报共用）；其余在 `crash-daily.sh` 的 `# ── 阈值红绿灯` 一节 | `docs/CLAUDE-架构与数据口径.md`「阈值与告警」 |
+| 告警阈值（崩溃率、ANR 率、慢帧等红黄线） | 红黄线和样本下限都在 `bin/lib/common.sh`（日报周报共用）；「性能比上一版变差」的门槛在 `crash-daily.sh` 的 `# ── 阈值红绿灯` 一节 | `docs/CLAUDE-架构与数据口径.md`「阈值与告警」 |
 | 某个数字怎么算（SQL） | `bin/sql/*.sql` | 同上「数据口径」「版本口径」两节 |
-| 日报卡片的样子 | `crash-daily.sh` 的 `# ── 卡片：` 几节 | 卡片列宽只有真发出去才看得出，见第 7 节 |
+| 日报卡片的样子 | `crash-daily.sh` 的 `# ── 卡片：` 几节；📈 健康度日报周报共用，取数和判灯在 `bin/lib/health.sh`，版式在 `bin/lib/core/window.sh` | 卡片列宽只有真发出去才看得出，见第 7 节 |
 | 日报文档 / 索引页 | `crash-daily.sh` 的 `# ── DocxXML 渲染`、`# ── 索引页`、`# ── 日报 XML 文档` | — |
 | 周报、台账 | `bin/crash-weekly.sh`、`bin/render-ledger.sh` | `docs/CLAUDE-架构与数据口径.md`「台账口径」 |
 | 投递（发到哪、怎么重试） | `bin/deliver.sh`、`bin/lib/lark.sh` | `docs/CLAUDE-lark-cli勘误.md` |
 | 崩溃该 @ 谁 | `notes/owners.tsv`、`notes/module-rules.tsv` | 文件头部注释 |
-| 每小时诊断告警的阈值 | `bin/diag-hourly.sh` 顶部、`bin/lib/diag.sh` | 同上「阈值与告警」 |
+| 每小时诊断告警的阈值 | `bin/diag-hourly.sh` 顶部、`bin/lib/diag.sh` | 同上「技术诊断报错」 |
 | 定时、部署 | 日报机上的 `hermes cron` | `docs/CLAUDE-部署与运维.md` |
 
-`crash-daily.sh` 有 3500 多行，用分节标题（以 `# ── ` 开头的行）定位比翻行号快：`grep -n '^# ── ' bin/crash-daily.sh`。
+`crash-daily.sh` 有约 3500 行，用分节标题（以 `# ── ` 开头的行）定位比翻行号快：`grep -n '^# ── ' bin/crash-daily.sh`。
 
 ## 7. 改完怎么算验证过
 

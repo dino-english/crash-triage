@@ -1,10 +1,10 @@
 # SQL 片段
 
-L1 日报用的 BigQuery 查询，每个文件一个指标块。
+日报、周报、台账用的 BigQuery 查询，每个文件一个指标块。
 
 ## 占位符约定
 
-脚本用 `sed` 替换后再喂给 `bq query`：
+脚本用 `q_render` 替换后再喂给 `bq query`：
 
 | 占位符 | 替换为 | 示例 |
 |---|---|---|
@@ -15,8 +15,8 @@ L1 日报用的 BigQuery 查询，每个文件一个指标块。
 | `{{SLOW_MS}}` | 慢启动阈值（仅 `perf-startup-by-os.sql`） | `2000` |
 | `{{VERSIONS}}` | 版本白名单（**带引号的逗号列表**，非裸值） | `"1.5.4"` / `"1.5.4","1.5.3"` |
 | `{{WINS}}` | 窗口天数清单，升序（仅 `perf-windows.sql`） | `1,3,30` |
-| `{{LIMIT}}` | 返回页面数（仅 `perf-screens.sql`；超过 100 要同时设 `BQ_MAX_ROWS`） | `10` |
-| `{{MIN_SESSIONS}}` | 版本候选门槛（仅 `latest-versions.sql`） | `5` |
+| `{{LIMIT}}` | 返回条数上限（排行类 SQL；`perf-screens.sql` 生产传 1000 取全部页面，超过 100 要同时设 `BQ_MAX_ROWS`） | `10` |
+| `{{MIN_SESSIONS}}` | 已停用：没有 SQL 再用它过滤，传了也不起作用 | — |
 | `{{ERROR_TYPES}}` | 错误类型白名单（仅 `crash-dimensions-nodenom.sql`）⚠️ iOS 须传 `'NON_FATAL'`——实测 iOS 60 天仅 5 次致命崩溃，按致命口径出来是空表 | `'FATAL','ANR'` |
 
 ⚠️ 替换统一走 `bin/lib/query.sh` 的 `q_render`（Python 字面替换，漏传占位符当场失败），不用 sed：
@@ -47,7 +47,7 @@ q_render perf-screens.sql LIMIT=10 TABLE="$TBL" LCD_START=2026-12-17 LCD_END=202
 | 文件 | 指标 | 数据源 |
 |---|---|---|
 | `perf-screens.sql` | 页面慢帧率 / 冻结帧率 | `firebase_performance` |
-| `perf-windows.sql` | 判定版本的性能指标，一条查询取回多个窗口（日报健康度的最近完整日 / 30 天，和退化比较的 3 天）；占位符 `WINS` 是升序的天数清单 | `firebase_performance` |
+| `perf-windows.sql` | 判定版本的性能指标，一条查询取回多个窗口（日报、周报健康度的最近完整日 / 30 天，和日报退化比较的 3 天）；占位符 `WINS` 是升序的天数清单 | `firebase_performance` |
 | `perf-network.sql` | 自家 API 的 P50/P95 延迟与错误率 | `firebase_performance` |
 | `perf-traces.sql` | 启动耗时等自定义 trace | `firebase_performance` |
 | `crash-issue-stacks.sql` | 指定 issue 的代表堆栈与影响范围（堆栈页用；占位符 `PLAT` / `TABLE` / `DAYS` / `IDS`） | `firebase_crashlytics` |
