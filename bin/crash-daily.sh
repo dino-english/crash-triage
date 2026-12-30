@@ -103,9 +103,14 @@ ARCHIVE_FILE="${CRASH_REPORT_ARCHIVE:-$STATE/report-index.jsonl}"
 ARCHIVE_DAILY_KEEP="${CRASH_REPORT_ARCHIVE_DAILY_KEEP:-30}"   # 索引页里日报归档表渲染多少行（文件本身不截断）
 DRY_RUN="${CRASH_REPORT_DRY_RUN:-0}"
 DAYS="${CRASH_REPORT_DAYS:-1}"
-# 性能窗口（D3）：firebase_performance 每日批量同步滞后约 2 天，DAYS=1 在每天 07:00 跑必然空表，
-# 故独立放宽到 3 天；版本放量保持 DAYS（sessions REALTIME 为实时活源）。
-PERF_DAYS="${CRASH_REPORT_PERF_DAYS:-3}"
+# 性能窗口：firebase_performance 每日批量同步滞后约 2 天，DAYS=1 在每天 07:00 跑必然空表，故独立于 DAYS。
+# 2026-12-30 起 3 天 → 7 天（change crash-card-health-windows）：与崩溃同窗，判灯、下钻、文档对照表都是这一个窗口。
+PERF_DAYS="${CRASH_REPORT_PERF_DAYS:-7}"
+# ⛔ 下面两个判断**不跟着 PERF_DAYS 走**，各自保持 3 天：
+#   停更：最新数据离跑批超过这么多天才算停更——跟着变 7 天，导出断一周才报；
+#   版本退化：判定版本比上一版变差的比较窗——7 天没有回测过。
+PERF_STALE_DAYS="${CRASH_REPORT_PERF_STALE_DAYS:-3}"
+PERF_REGRESS_DAYS="${CRASH_REPORT_PERF_REGRESS_DAYS:-3}"
 # 性能表回看窗：只用来回答「该版本在表里最后一次有行是哪天」（F49），⛔ 不参与任何取数口径。
 # ⚠️ 2026-12-21 起回看窗**不再免费**：表按导入日分区（`type: DAY` 无 `field`），14ad924 给 perf_version_scan
 # 加了 `_PARTITIONDATE` 下界，扫描量随回看天数走（30 天 dry-run 约 0.35–0.39 GiB/条，改前全表 0.6–0.75）。
@@ -294,10 +299,11 @@ vlist() { printf '"%s"' "$1"; }   # 单版本 → "1.5.4"（多版本形式保�
 # ⚠️ q() 只服务性能三查（perf-traces / perf-screens / perf-network），窗口一律是**完整日闭区间**——
 #    故直接收两端日期，不再收「天数」。⛔ 起止由调用方显式算好传入，本函数不设默认值：
 #    共享层一旦有默认窗口，漏传时会静默用错窗口（bin/lib/query.sh 顶部同一条纪律）。
+PERF_SCREENS_MAX=1000   # 只有 perf-screens.sql 用：取全部页面（样本 ≥20），慢帧最差与冻结最差各排各的
 q() { # $1=sql文件 $2=表名 $3=起日 $4=止日 $5=版本 → CSV（无表头）
   local _t0=$SECONDS _rc=0 _out
   [ -n "$3" ] && [ -n "$4" ] || { echo "" ; return 0; }
-  _out="$(trap - ERR; bqq csv "$(q_render "$1" TABLE="$2" LCD_START="$3" LCD_END="$4" VERSIONS="$(vlist "$5")")" \
+  _out="$(trap - ERR; bqq csv "$(q_render "$1" TABLE="$2" LCD_START="$3" LCD_END="$4" VERSIONS="$(vlist "$5")" LIMIT="$PERF_SCREENS_MAX")" \
     | tail -n +2)" || _rc=$?
   audit query q "$(jq -cn --arg sql "$1" --arg tbl "$2" --arg from "$3" --arg to "$4" --arg ver "$5" \
     --argjson rows "$(printf '%s' "$_out" | grep -c . || true)" --argjson secs "$((SECONDS - _t0))" --argjson rc "$_rc" \
@@ -614,8 +620,8 @@ table_exists "$AND_PERF_TBL"  || AND_PERF_TBL=""
 IOS_CRASH_MAX="$(table_max "$IOS_CRASH_TBL")"; AND_CRASH_MAX="$(table_max "$AND_CRASH_TBL")"
 IOS_PERF_MAX="$(table_max "$IOS_PERF_TBL")";   AND_PERF_MAX="$(table_max "$AND_PERF_TBL")"
 IOS_SESS_MAX="$(table_max "$SESS_IOS")";       AND_SESS_MAX="$(table_max "$SESS_AND")"
-IOS_PERF_STALE="$(stale_days "$RUN_EPOCH" "$IOS_PERF_MAX" "$PERF_DAYS")"
-AND_PERF_STALE="$(stale_days "$RUN_EPOCH" "$AND_PERF_MAX" "$PERF_DAYS")"
+IOS_PERF_STALE="$(stale_days "$RUN_EPOCH" "$IOS_PERF_MAX" "$PERF_STALE_DAYS")"
+AND_PERF_STALE="$(stale_days "$RUN_EPOCH" "$AND_PERF_MAX" "$PERF_STALE_DAYS")"
 perf_stale_of() { [ "$1" = ios ] && printf '%s' "$IOS_PERF_STALE" || printf '%s' "$AND_PERF_STALE"; }
 perf_max_of()   { [ "$1" = ios ] && printf '%s' "$IOS_PERF_MAX"   || printf '%s' "$AND_PERF_MAX"; }
 newest_ts() { printf '%s\n%s\n' "$1" "$2" | grep -v '^$' | sort -r | head -1 || true; }
@@ -641,15 +647,15 @@ fi
 
 # ── 版本解析（唯一源 = sessions 活表，design D1）────────────────────
 step "解析版本清单"
-resolve_versions() { # $1=sessions表 → CSV「version,sessions,devices,devs_perf_on,max_build_tail3」（无表头，未排序）
+resolve_versions() { # $1=sessions表 $2=窗口天数 → CSV「version,sessions,devices,devs_perf_on,max_build_tail3」（无表头，未排序）
   # ⚠️ 2026-09-17 起多两列（内部构建判据）。既有消费者只取第 1~3 列，⛔ 形态兼容。
   [ -n "$1" ] || return 0
-  bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS="$DAYS" MIN_SESSIONS="$MIN_SESSIONS")" \
+  bqq csv "$(q_render latest-versions.sql TABLE="$1" DAYS="$2" MIN_SESSIONS="$MIN_SESSIONS")" \
     | tail -n +2 || true
 }
 
-IOS_VER_CSV="$(resolve_versions "$SESS_IOS")"
-AND_VER_CSV="$(resolve_versions "$SESS_AND")"
+IOS_VER_CSV="$(resolve_versions "$SESS_IOS" "$DAYS")"
+AND_VER_CSV="$(resolve_versions "$SESS_AND" "$DAYS")"
 IOS_NEWEST="$(pick_newest "$IOS_VER_CSV" "$VERSION_COUNT")"
 AND_NEWEST="$(pick_newest "$AND_VER_CSV" "$VERSION_COUNT")"
 IOS_TOPSESS="$(pick_top_sessions "$IOS_VER_CSV")"
@@ -724,6 +730,12 @@ AND_VER_OK=1; [ -n "$AND_V1" ] || AND_VER_OK=0
 
 # ── 逐版本取数（design D5：每版本各跑一次查询，不做 GROUP BY version）──
 # 产出 $TMP/m-<plat>-<ver>.json（卡片/文档共用）与三份明细 CSV（文档明细段用）。
+# 只有一端停更时，窗口终点跟着另一端走，停更端在 7 天窗口里还剩几天旧数据——会被判成「都正常」。
+# 近 PERF_STALE_DAYS 个完整日一天都没有的，不取数，走「停更」那一态（窗口还是 3 天时，它自然是空的）。
+perf_lagging() { # $1=这一端表的最新时间戳 → 1 或空
+  [ -n "$1" ] && [ -n "$PERF_LCD" ] || return 0
+  if [[ "$(day_shift "${1:0:10}" -1)" < "$(day_shift "$PERF_LCD" "-$((PERF_STALE_DAYS - 1))")" ]]; then printf 1; fi
+}
 collect_window() { # $1=plat键 $2=版本 $3=crash表 $4=sess表 $5=perf表 $6=crashMax $7=perfMax $8=版本CSV $9=perf停更天数
   local p="$1" v="$2" key="$1-$2"
   local issues='[]' rate='[]' n=0 ev=0 latest="" cev="" sess="" aff="" rp="" rfrac="" cstate
@@ -731,6 +743,7 @@ collect_window() { # $1=plat键 $2=版本 $3=crash表 $4=sess表 $5=perf表 $6=c
   local p50="" p95="" p_n="" wscreen="" wslow="" frozen="" neterr="" pstate prows=0
   local wsamples="" wnet="" wnet_pct=""
   local frames="$TMP/frames-$key.csv" slow_all="" frozen_all="" frames_n=""
+  local allscr="$TMP/screens-all-$key.csv" fzrow="" fzscreen="" fzsamples=""
   local vsess vdev
   # ANR 与 NON_FATAL：两者的 is_fatal 均为 FALSE，**不能复用上面的崩溃查询**
   local etypes='[]' nf='[]' anr_ev="" anr_inst="" nf_ev="" nf_inst="" anr_rp="" anr_rfrac=""
@@ -788,10 +801,12 @@ collect_window() { # $1=plat键 $2=版本 $3=crash表 $4=sess表 $5=perf表 $6=c
   fi
 
   # 性能
-  : > "$traces"; : > "$screens"; : > "$net"; : > "$frames"
-  if [ -n "$5" ]; then
+  : > "$traces"; : > "$screens"; : > "$net"; : > "$frames"; : > "$allscr"
+  if [ -n "$5" ] && ! { [ -n "${9:-}" ] && [ -n "$(perf_lagging "$7")" ]; }; then
     q perf-traces.sql  "$5" "$PERF_WIN_START" "$PERF_LCD" "$v" > "$traces"  || true
-    q perf-screens.sql "$5" "$PERF_WIN_START" "$PERF_LCD" "$v" > "$screens" || true
+    # ⚠️ BQ_MAX_ROWS 必须给：bq 默认只回 100 行且不报错。$screens 仍是慢帧前 10（文档明细表用），$allscr 是全部页面
+    BQ_MAX_ROWS="$PERF_SCREENS_MAX" q perf-screens.sql "$5" "$PERF_WIN_START" "$PERF_LCD" "$v" > "$allscr" || true
+    sed -n 1,10p "$allscr" > "$screens"
     q perf-network.sql "$5" "$PERF_WIN_START" "$PERF_LCD" "$v" > "$net"     || true
     # 慢帧 / 冻结的平台整体窗口值（判灯用，change crash-report-attention-tiers D3）。
     # ⛔ 不计入 prows：它与 screens 同源（SCREEN_TRACE），screens 为空时它也为空，计两次会掩盖缺数三态。
@@ -808,8 +823,10 @@ collect_window() { # $1=plat键 $2=版本 $3=crash表 $4=sess表 $5=perf表 $6=c
   p_n="$(int "$(grep '^_app_start,' "$traces" 2>/dev/null | cut -d, -f2 | head -1 || true)")"
   wscreen="$(csv "$screens" 1)"
   wslow="$(pct "$(csv "$screens" 3)")"
-  # 冻结率取「最差慢帧页」同一行的冻结率（沿用既有口径，仅在标签上明确写出「最差页」）
-  frozen="$(pct "$(csv "$screens" 4)")"
+  # 冻结最差页 = 全部页面里冻结率最高的那个。⛔ 不取慢帧最差页那一行：2026-12-30 实测 Android 报 0%，真正最差的是 5.79%。
+  # ⛔ 不走 pct()：1 位小数会把 0.09 写成 0.1（与 frozen_all 同一条理由）
+  fzrow="$(csv2tsv < "$allscr" | sort -t$'\t' -k4,4 -gr | sed -n 1p)"
+  fzscreen="$(printf '%s' "$fzrow" | cut -f1)"; fzsamples="$(printf '%s' "$fzrow" | cut -f2)"; frozen="$(printf '%s' "$fzrow" | cut -f4)"
   neterr="$([ -s "$net" ] && csv2tsv < "$net" | awk -F'\t' '{e+=$5; n+=$2} END{if(n>0) printf "%.2f", e/n*100}' || echo "")"
   neterr="$(pct "$neterr")"
   # 最差页的样本量：94% 慢帧率在 3 次打开和 3000 次打开上是完全不同的结论（决策 D5）
@@ -834,7 +851,7 @@ collect_window() { # $1=plat键 $2=版本 $3=crash表 $4=sess表 $5=perf表 $6=c
     --arg n "$n" --arg ev "$ev" --arg latest "$latest" --arg aff "$aff" \
     --arg cev "$cev" --arg csess "$sess" --arg rp "$rp" --arg rfrac "$rfrac" \
     --arg p50 "$p50" --arg p95 "$p95" --arg pn "$p_n" --arg wscreen "$wscreen" --arg wslow "$wslow" \
-    --arg frozen "$frozen" --arg neterr "$neterr" --arg vsess "$vsess" --arg vdev "$vdev" \
+    --arg frozen "$frozen" --arg fzscreen "$fzscreen" --arg fzsamp "$fzsamples" --arg neterr "$neterr" --arg vsess "$vsess" --arg vdev "$vdev" \
     --arg wsamp "$wsamples" --arg wnet "$wnet" --arg wnetp "$wnet_pct" \
     --arg anrev "$anr_ev" --arg anrinst "$anr_inst" --arg anrrp "$anr_rp" --arg anrfrac "$anr_rfrac" \
     --arg nfev "$nf_ev" --arg nfinst "$nf_inst" \
@@ -850,7 +867,7 @@ collect_window() { # $1=plat键 $2=版本 $3=crash表 $4=sess表 $5=perf表 $6=c
              crash_free_pct:$cfree, crash_free_bad:$cfreebad, crash_free_frac:$cfreefrac,
              affected_users:$affu},
       perf:{state:$pstate, p50:$p50, p95:$p95, start_samples:$pn, worst_screen:$wscreen, worst_slow:$wslow,
-            frozen:$frozen, net_err:$neterr,
+            frozen:$frozen, frozen_screen:$fzscreen, frozen_samples:$fzsamp, net_err:$neterr,
             worst_samples:$wsamp, worst_net:$wnet, worst_net_pct:$wnetp,
             slow_all:$slowall, frozen_all:$frozenall, frames_n:$framesn},
       errtype:{anr_events:$anrev, anr_installs:$anrinst, anr_rate_pct:$anrrp, anr_rate_frac:$anrfrac,
@@ -1005,10 +1022,10 @@ WINDOW_SWITCH_DAY="$(jq -r '[.[] | select((.window_mode // "legacy") == "complet
 #   ② 本轮未取到——历史有值、这轮没有。取数故障或导出退化，**要查**。
 #
 # ⛔ **只给日期不给数值**（偏离 design D7 的「253ms（沿用 08-25）」写法）：五个性能格子
-#    没有一个能搬历史值——启动 P50/P95 格子是 3 天滚动窗、历史是单日；慢帧最差页/冻结是
+#    没有一个能搬历史值——启动 P50/P95 格子是 ${PERF_DAYS} 天滚动窗、历史是单日；慢帧最差页/冻结是
 #    「最差页单页」、历史是「平台级聚合」；接口错误率格子是窗口 top10 端点、历史是全量
 #    （daily-perf-1d.sql 顶部自己写着「两套取数人群不同，不可直接混比」）。
-#    把历史值放进「3d」标签下的格子，正是 crash-metric-change 核心事实 2 禁的事。
+#    把历史值放进标着滚动窗的格子，正是 crash-metric-change 核心事实 2 禁的事。
 #    ⚠️ 判据仍然读历史——「这版以前有没有产出过性能数据」是个布尔，与口径无关。
 # ⚠️ 日期必须给（design D7）：不带日期的「本轮未取到」在连续多轮失败时会一直显示同一句话，
 #    看不出已经僵住——latest_event 冻结在历史峰值那天就是这么来的，同一个坑不再踩第二次。
@@ -1345,7 +1362,12 @@ IOS_RATE_PCT="$(mv_ ios "$IOS_ALERT_VER" crash.rate_pct)"; AND_RATE_PCT="$(mv_ a
 #    单页长期超标会让灯天天红——2026-10-11 Android Splash 87.8% / 冻结 5.2%，平台整体 43.6% / 0.51%。
 IOS_SLOW_V1="$(mv_ ios "$IOS_ALERT_VER" perf.slow_all)";     AND_SLOW_V1="$(mv_ and "$AND_ALERT_VER" perf.slow_all)"
 IOS_FROZEN_V1="$(mv_ ios "$IOS_ALERT_VER" perf.frozen_all)"; AND_FROZEN_V1="$(mv_ and "$AND_ALERT_VER" perf.frozen_all)"
-IOS_P95_V1="$(mv_ ios "$IOS_ALERT_VER" perf.p95)";         AND_P95_V1="$(mv_ and "$AND_ALERT_VER" perf.p95)"
+# 启动 P95 的判定值：样本不足 PERF_P95_SAMPLE_MIN 不判（空）。告警行、健康度、下钻都从这里取，⛔ 不各自读 perf.p95
+p95_judged() { # $1=plat $2=版本
+  local n; n="$(mv_ "$1" "$2" perf.start_samples)"
+  if [ -n "$n" ] && [ "$n" -ge "$PERF_P95_SAMPLE_MIN" ] 2>/dev/null; then mv_ "$1" "$2" perf.p95; fi
+}
+IOS_P95_V1="$(p95_judged ios "$IOS_ALERT_VER")";           AND_P95_V1="$(p95_judged and "$AND_ALERT_VER")"
 IOS_NETERR_V1="$(mv_ ios "$IOS_ALERT_VER" perf.net_err)";  AND_NETERR_V1="$(mv_ and "$AND_ALERT_VER" perf.net_err)"
 AND_ANR_RATE="$(mv_ and "$AND_ALERT_VER" errtype.anr_rate_pct)"   # iOS 无 ANR，故无对应变量
 
@@ -1618,24 +1640,96 @@ cmp_prev_ver_of() { # $1=plat键 $2=版本 → 可比的上一版（无则空）
   return 0
 }
 _tier_regress() { # $1=plat键 $2=平台名 $3=判定版本
-  local pv c p n1 n2 lbl
+  local pv c p n1 n2 lbl w="perfw.${PERF_REGRESS_DAYS}"   # ⛔ 不用 perf.*：那是 7 天的判灯窗口
   [ -n "$3" ] || return 0
   pv="$(cmp_prev_ver_of "$1" "$3")"; [ -n "$pv" ] || return 0
   # 启动 P95：两版样本都过 P95 闸门才比（P95 在 n<20 时退化成最大值）
-  n1="$(mv_ "$1" "$3" perf.start_samples)"; n2="$(mv_ "$1" "$pv" perf.start_samples)"
+  n1="$(mv_ "$1" "$3" "$w.start_samples")"; n2="$(mv_ "$1" "$pv" "$w.start_samples")"
   if [ "${n1:-0}" -ge "$PERF_P95_SAMPLE_MIN" ] 2>/dev/null && [ "${n2:-0}" -ge "$PERF_P95_SAMPLE_MIN" ] 2>/dev/null; then
-    c="$(mv_ "$1" "$3" perf.p95)"; p="$(mv_ "$1" "$pv" perf.p95)"
+    c="$(mv_ "$1" "$3" "$w.p95")"; p="$(mv_ "$1" "$pv" "$w.p95")"
     [ -n "$(perf_regressed "$c" "$p" "$START_P95_YELLOW" "$PERF_REGRESS_PCT")" ] \
-      && _tier_metric_add "$([ "$1" = ios ] && echo ios || echo android)" "$2 $3 启动 P95 ${c}ms" "性能退化" "比上一版 ${pv}（${p}ms）慢 $(awk -v c="$c" -v p="$p" 'BEGIN{printf "%.0f", (c-p)/p*100}')%"
+      && _tier_metric_add "$([ "$1" = ios ] && echo ios || echo android)" "$2 $3 启动 P95 ${c}ms" "性能退化" "近 ${PERF_REGRESS_DAYS} 天比上一版 ${pv}（${p}ms）慢 $(awk -v c="$c" -v p="$p" 'BEGIN{printf "%.0f", (c-p)/p*100}')%"
   fi
   # 慢帧 / 冻结：平台整体值在采集时已过样本闸门（不足则为空，perf_regressed 不判）
   for lbl in "slow_all:慢帧:$SLOW_FRAME_YELLOW" "frozen_all:冻结率:$FROZEN_YELLOW" "net_err:接口错误率:$NET_ERR_YELLOW"; do
-    c="$(mv_ "$1" "$3" "perf.${lbl%%:*}")"; p="$(mv_ "$1" "$pv" "perf.${lbl%%:*}")"
+    c="$(mv_ "$1" "$3" "$w.${lbl%%:*}")"; p="$(mv_ "$1" "$pv" "$w.${lbl%%:*}")"
     [ -n "$(perf_regressed "$c" "$p" "${lbl##*:}" "$PERF_REGRESS_PCT")" ] || continue
-    _tier_metric_add "$([ "$1" = ios ] && echo ios || echo android)" "$2 $3 $(printf '%s' "$lbl" | cut -d: -f2) ${c}%" "性能退化" "上一版 $pv 为 ${p}%"
+    _tier_metric_add "$([ "$1" = ios ] && echo ios || echo android)" "$2 $3 $(printf '%s' "$lbl" | cut -d: -f2) ${c}%" "性能退化" "近 ${PERF_REGRESS_DAYS} 天，上一版 $pv 为 ${p}%"
   done
   return 0
 }
+# ── 健康度的三个时间窗 + 退化比较的 3 天值（change crash-card-health-windows）────────
+# 结果并进各版本的 m-*.json：.crashw / .perfw 以窗口天数为键，mv_ 直接按路径取（perfw.3.p95）。
+# ⛔ 判灯窗口（崩溃 CRASH_DAYS、性能 PERF_DAYS）的值照抄 .crash / .perf，不重算——同一个数只能有一个来源。
+# ⛔ 取不到就没有那个键，渲染写「没取到」；不写 0，不中断跑批。
+health_merge() { # $1=plat $2=版本 $3=jq 程序 $4=数据 JSON → 就地并进 m-*.json；数据坏了就不动
+  local f="$TMP/m-$1-$2.json" out=""
+  [ -s "$f" ] || return 0
+  out="$(trap - ERR; jq -c --argjson d "$4" --arg cd "$CRASH_DAYS" --arg pd "$PERF_DAYS" --argjson fmin "$PERF_FRAMES_SAMPLE_MIN" "$3" "$f" 2>/dev/null)" || out=""
+  if [ -n "$out" ]; then printf '%s\n' "$out" > "$f"; fi
+  return 0
+}
+perf_windows_fetch() { # $1=plat $2=版本 $3=perf表 $4=窗口天数清单（逗号分隔，⚠️ 升序：最后一个最长）
+  local rows="" rc=0 t0=$SECONDS from
+  [ -n "$2" ] && [ -n "$3" ] && [ -n "$PERF_LCD" ] || return 0
+  from="$(day_shift "$PERF_LCD" "-$((${4##*,} - 1))")"
+  rows="$(trap - ERR; bqq json "$(q_render perf-windows.sql TABLE="$3" WINS="$4" LCD_START="$from" LCD_END="$PERF_LCD" VERSIONS="$(vlist "$2")")")" || rc=$?
+  audit query perf_windows "$(jq -cn --arg tbl "$3" --arg wins "$4" --arg from "$from" --arg to "$PERF_LCD" --arg ver "$2" \
+    --argjson secs "$((SECONDS - t0))" --argjson rc "$rc" \
+    '{fn:"perf_windows",sql:"perf-windows.sql",table:$tbl,wins:$wins,from:$from,to:$to,version:$ver,secs:$secs,rc:$rc}')"
+  # 小数位与样本闸门同 collect_window：慢帧 / 接口错误 1 位，冻结保留 2 位；SCREEN_TRACE 不够就不给慢帧 / 冻结
+  health_merge "$1" "$2" '
+    def s(f): if . == null then "" else (tonumber | f | tostring) end;
+    .perf as $p | .perfw = ([ $d[]? | (.frames_n | tonumber) as $fn | {key:.win, value:{
+        start_samples:(.start_n | s(.)), p95:(.p95_ms | s(round)), frames_n:(.frames_n | s(.)),
+        slow_all:(if $fn < $fmin then "" else (.slow_pct | s(. * 10 | round / 10)) end),
+        frozen_all:(if $fn < $fmin then "" else (.frozen_pct | s(.)) end),
+        net_err:(.net_err_pct | s(. * 10 | round / 10))}} ] | from_entries)
+    | .perfw[$pd] = ($p | {start_samples, p95, frames_n, slow_all, frozen_all, net_err})
+    # 30 天的样本数和判灯窗口一样多 = 同一批数据，P95 沿用判灯窗口的（APPROX_QUANTILES 重算会差几毫秒）
+    | if .perfw["30"] != null and .perfw["30"].start_samples == $p.start_samples then .perfw["30"].p95 = $p.p95 else . end' "${rows:-[]}"
+}
+crash_windows_fetch() { # $1=plat $2=版本 $3=crash表 $4=sess表
+  local d rate et="" cev sess cs anr bad cf acc='{}' csv7="" csv30=""
+  [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ] || return 0
+  for d in 1 30; do
+    # 崩溃表是空的或没查到：分子恒为 0，会算出 100%，所以一个窗口都不算
+    [ "$(mv_ "$1" "$2" crash.state)" = ok ] || break
+    rate="$(qc crash-rate.sql "$3" "$4" "$d" "$2")" || rate=""
+    IFS=$'\t' read -r cev sess cs <<< "$(printf '%s' "${rate:-[]}" | jq -r '.[0] // {} | [.crash_events // "-", .sessions // "-", .crash_sessions // "-"] | @tsv' 2>/dev/null || true)"
+    [ "${sess:--}" != "-" ] || continue
+    anr=""
+    if [ "$1" = and ]; then
+      et="$(qc crash-error-types.sql "$3" "" "$d" "$2")" || et=""
+      anr="$(printf '%s' "${et:-[]}" | jq -r '.[0].anr_events // empty' 2>/dev/null || true)"
+    fi
+    bad="$(rate_pct "$cs" "$sess")"; cf=""
+    if [ -n "$bad" ]; then cf="$(awk -v b="$bad" 'BEGIN{printf "%.2f", 100 - b}')"; fi
+    acc="$(printf '%s' "$acc" | jq -c --arg d "$d" --arg cf "$cf" --arg bad "$bad" --arg rp "$(rate_pct "$cev" "$sess")" --arg ar "$(rate_pct "$anr" "$sess")" --arg s "$sess" \
+      '. + {($d): {crash_free_pct:$cf, crash_free_bad:$bad, rate_pct:$rp, anr_rate_pct:$ar, sessions:$s}}')"
+  done
+  csv7="$(resolve_versions "$4" "$CRASH_DAYS")"; csv30="$(resolve_versions "$4" 30)"
+  health_merge "$1" "$2" '
+    . as $m | .crashw = $d.w
+    | .crashw[$cd] = if $m.crash.state != "ok" then {} else {crash_free_pct:$m.crash.crash_free_pct, crash_free_bad:$m.crash.crash_free_bad, rate_pct:$m.crash.rate_pct,
+                      anr_rate_pct:$m.errtype.anr_rate_pct, sessions:$m.crash.sessions} end
+    | .crashw["1"].devices = $m.adopt.devices | .crashw[$cd].devices = $d.d7 | .crashw["30"].devices = $d.d30' \
+    "$(jq -cn --argjson w "$acc" --arg d7 "$(ver_field "$csv7" "$2" 3)" --arg d30 "$(ver_field "$csv30" "$2" 3)" '{w:$w, d7:$d7, d30:$d30}')"
+}
+step "健康度的三个时间窗（24 小时 / ${CRASH_DAYS} 天 / 30 天）与版本退化比较（${PERF_REGRESS_DAYS} 天）"
+HEALTH_CF_ALL='{}'   # 全版本会话 crash-free：{"ios":{"1":"99.91","7":…,"30":…},"and":{…}}，没取到是空串
+for _hp in ios and; do
+  if [ "$_hp" = ios ]; then _hv="$IOS_ALERT_VER"; _hpt="$IOS_PERF_TBL"; _hct="$IOS_CRASH_TBL"; _hst="$SESS_IOS"; _h7="${IOS_CF_ALL:-}"
+  else _hv="$AND_ALERT_VER"; _hpt="$AND_PERF_TBL"; _hct="$AND_CRASH_TBL"; _hst="$SESS_AND"; _h7="${AND_CF_ALL:-}"; fi
+  perf_windows_fetch "$_hp" "$_hv" "$_hpt" "1,${PERF_REGRESS_DAYS},30"
+  perf_windows_fetch "$_hp" "$(cmp_prev_ver_of "$_hp" "$_hv")" "$_hpt" "$PERF_REGRESS_DAYS"
+  crash_windows_fetch "$_hp" "$_hv" "$_hct" "$_hst"
+  IFS=$'\t' read -r _h1 _ <<< "$(allver_crashfree "$_hct" "$_hst" 1)"
+  IFS=$'\t' read -r _h30 _ <<< "$(allver_crashfree "$_hct" "$_hst" 30)"
+  HEALTH_CF_ALL="$(printf '%s' "$HEALTH_CF_ALL" | jq -c --arg p "$_hp" --arg cd "$CRASH_DAYS" --arg a "${_h1:-}" --arg b "$_h7" --arg c "${_h30:-}" \
+    '. + {($p): ({"1":$a, "30":$c} + {($cd):$b})}')"
+done
+echo "  全版本会话 crash-free：$(printf '%s' "$HEALTH_CF_ALL" | jq -r --arg cd "$CRASH_DAYS" 'to_entries | map("\(.key) " + ([.value["1", $cd, "30"] | if . == "" then "没取到" else . + "%" end] | join(" / "))) | join(" · ")')"
 _tier_regress ios iOS "$IOS_ALERT_VER"
 _tier_regress and Android "$AND_ALERT_VER"
 IFS=$'\t' read -r TIER_N_URGENT TIER_N_RELEASE TIER_N_WATCH <<< "$(tier_counts "$TIERS_JSON")"
@@ -1827,7 +1921,7 @@ cell() { # $1=plat $2=版本 $3=行键
     # iOS 系统层无 ANR 概念，其可得的近似物是**冻结帧率**（>700ms 单帧，用户直接可感知的卡死）。
     # ⚠️ 旧写法是「— 无此概念（见冻结率）」——**指针指向一个卡片上不存在的行**（冻结率在精简时被砍掉了），
     #    而且对 iOS 是零信息量的占位文字。改为这行直接装 iOS 自己的信号。
-    # ⚠️ 两端窗口不同（ANR 7d / 冻结 3d），单元格内各自标注；口径注声明两者不可比。
+    # ⚠️ 两端指标不同，单元格内各自标注窗口；口径注声明两者不可比。
     anr_brief)      if [ "$1" = ios ]; then
                       if [ "$(mv_ "$1" "$2" perf.state)" != "ok" ]; then
                         # iOS 的「卡死信号」装的是冻结帧率，属性能数据，同样走第 3 态细分
@@ -1867,8 +1961,12 @@ cell() { # $1=plat $2=版本 $3=行键
                       printf '%s' "$lbl"
                     else printf -- '— 样本不足'; fi;;
     frozen)         val="$(mv_ "$1" "$2" perf.frozen)"
-                    # ⛔ 同上：最差页的冻结率不着色，判灯看 frozen_all
-                    [ -n "$val" ] && printf '%s%%' "$val" || printf -- '— 样本不足';;
+                    # ⛔ 同上：最差页的冻结率不着色，判灯看 frozen_all。它与慢帧最差页多半不是同一页，要写出是哪一页
+                    if [ -n "$val" ]; then
+                      wscr="$(mv_ "$1" "$2" perf.frozen_screen)"
+                      [ "$CELL_BREVITY" = 1 ] && wscr="$(screen_brief "$wscr")"
+                      printf '%s %s%%（%s 次）' "$wscr" "$val" "$(mv_ "$1" "$2" perf.frozen_samples)"
+                    else printf -- '— 样本不足'; fi;;
     # 平台整体值（判灯用）：该平台全部 SCREEN_TRACE 的比率均值，与天级 slow_pct_1d 同算法、窗口不同
     slow_all)       val="$(mv_ "$1" "$2" perf.slow_all)"
                     [ -n "$val" ] && cell_color "$val" "$SLOW_FRAME_RED" "$SLOW_FRAME_YELLOW" "${val}%" || printf -- '— 样本不足';;
@@ -1911,7 +2009,10 @@ delta_of() { # $1=plat $2=V1 $3=V2 $4=行键
                     printf '%s' "$(delta_cell "$(mv_ "$1" "$2" perf.worst_slow)" "$(mv_ "$1" "$3" perf.worst_slow)" pp lower_better)"
                     { [ -n "$s1" ] && [ -n "$s2" ] && [ "$s1" != "$s2" ]; } && printf '（页不同）'
                     ;;
-    frozen)         delta_cell "$(mv_ "$1" "$2" perf.frozen)"    "$(mv_ "$1" "$3" perf.frozen)"    pp lower_better;;
+    frozen)         s1="$(mv_ "$1" "$2" perf.frozen_screen)"; s2="$(mv_ "$1" "$3" perf.frozen_screen)"
+                    printf '%s' "$(delta_cell "$(mv_ "$1" "$2" perf.frozen)" "$(mv_ "$1" "$3" perf.frozen)" pp lower_better)"
+                    { [ -n "$s1" ] && [ -n "$s2" ] && [ "$s1" != "$s2" ]; } && printf '（页不同）'
+                    ;;
     slow_all)       delta_cell "$(mv_ "$1" "$2" perf.slow_all)"  "$(mv_ "$1" "$3" perf.slow_all)"  pp lower_better;;
     frozen_all)     delta_cell "$(mv_ "$1" "$2" perf.frozen_all)" "$(mv_ "$1" "$3" perf.frozen_all)" pp lower_better;;
     net_err)        delta_cell "$(mv_ "$1" "$2" perf.net_err)"   "$(mv_ "$1" "$3" perf.net_err)"   pp lower_better;;
@@ -2136,74 +2237,116 @@ step "组装卡片"
 #    不写死 hex（spec「保留项·深色风格主题自适应」）。
 CARD_FOCUS="$(card_focus_line)"
 
-# 健康度：判定版本的整体指标，**每个数字独立判灯**（design D3/D4）。红档另加 🔴——状态色不能只靠颜色传达。
-hmark() { case "$1" in *'<font color=red>'*) printf '%s 🔴' "$1";; *) printf '%s' "$1";; esac; }
-health_md() { # $1=plat键 $2=平台名 → markdown（判定版本为空则空）
-  local v nv dev val ws wp lines="" cst ucf scf
-  if [ "$1" = ios ]; then v="$IOS_ALERT_VER"; nv="$IOS_V1"; ucf="$(console_users_pct "$CONSOLE_JSON" ios)"; scf="${IOS_CF_ALL:-}"
-  else v="$AND_ALERT_VER"; nv="$AND_V1"; ucf="$(console_users_pct "$CONSOLE_JSON" android)"; scf="${AND_CF_ALL:-}"; fi
+# 健康度：每端一份数据，**每个数字独立判灯**（design D3/D4），摆放在 core/window.sh 的 health_card_defs。
+_hitem() { # $1=名称 $2=判定值 $3=红 $4=黄 $5=显示值 $6=阈值说明 $7=没有数据的原因 → TSV 一行
+  local s; s="$(traffic_light "$2" "$3" "$4")"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "${s:-miss}" "$5" "$6" "$7"
+}
+_hcell() { # $1=判定值 $2=红 $3=黄 $4=单位 $5=样本数 $6=样本下限 $7=显示值（空=同判定值）→ 表格一格；样本不够只标 ⚠️、不上色；没有值写调用方的 $miss
+  if [ -z "$1" ]; then printf '%s' "${miss:-没取到}"
+  elif [ -n "${6:-}" ] && [ "${5:-0}" -lt "$6" ] 2>/dev/null; then printf '%s%s ⚠️' "${7:-$1}" "$4"
+  else cell_color "$1" "$2" "$3" "${7:-$1}$4"; fi
+}
+health_data() { # $1=plat键 $2=平台名 $3=控制台数据里的平台键 → JSON 对象；没有判定版本、全版本也没数时输出空
+  local v nv d u s miss="" stale="" wins='[]' any="" items="" crows="" prows="" worst="" cst cwhy pwhy cfr cfy key lab row ib="" newest="" pmax same=false
+  if [ "$1" = ios ]; then v="$IOS_ALERT_VER"; nv="$IOS_V1"; pmax="$IOS_PERF_MAX"; else v="$AND_ALERT_VER"; nv="$AND_V1"; pmax="$AND_PERF_MAX"; fi
+  for d in 1 "$CRASH_DAYS" 30; do
+    u="$(console_users_pct "$CONSOLE_JSON" "$3" "$d")"; s="$(printf '%s' "$HEALTH_CF_ALL" | jq -r --arg p "$1" --arg d "$d" '.[$p][$d] // ""')"
+    any="${any}${u}${s}"
+    wins="$(printf '%s' "$wins" | jq -c --arg k "$([ "$d" = 1 ] && echo "24 小时" || echo "$d 天")" --arg u "$u" --arg s "$s" '. + [{k:$k, u:$u, s:$s}]')"
+  done
   if [ -z "$v" ]; then
-    # 没有判定版本时，全版本的两个数不受影响，照给；两个都没有才整栏不出
-    if [ -n "$ucf$scf" ]; then printf '**%s**\n**全版本 crash-free**\n%s' "$2" "$(allver_cf_md "$ucf" "$scf" $'\n')"; fi
+    if [ -n "$any" ]; then jq -cn --arg n "$2" --argjson w "$wins" '{name:$n, ver:"", wins:$w}'; fi
     return 0
   fi
   CELL_BREVITY=1
-  dev="$(mv_ "$1" "$v" adopt.devices)"
-  lines="**$2 ${v}** <font color='grey'>${dev:-—} 设备/天</font>
-**全版本 crash-free**
-$(allver_cf_md "$ucf" "$scf" $'\n')
-<font color='grey'>───</font>"
-  cst="$(mv_ "$1" "$v" crash.state)"
-  if [ "$cst" = ok ]; then
-    val="$(mv_ "$1" "$v" crash.crash_free_pct)"
-    if [ -n "$val" ]; then
-      val="$(hmark "$(cell_color "$(mv_ "$1" "$v" crash.crash_free_bad)" \
-        "$(awk -v r="$CRASH_FREE_RED" 'BEGIN{printf "%.2f", 100-r}')" \
-        "$(awk -v y="$CRASH_FREE_YELLOW" 'BEGIN{printf "%.2f", 100-y}')" "${val}%")")$(sample_note "$1" "$v")"
-    else val='无法计算'; fi
-    lines="${lines}
-crash-free（会话）　${val}"
-    val="$(mv_ "$1" "$v" crash.rate_pct)"
-    [ -n "$val" ] && lines="${lines}
-崩溃率　$(hmark "$(cell_color "$val" "$CRASH_RATE_RED" "$CRASH_RATE_YELLOW" "${val}%")")"
-    if [ "$1" = and ]; then
-      val="$(mv_ "$1" "$v" errtype.anr_rate_pct)"
-      [ -n "$val" ] && lines="${lines}
-ANR 率　$(hmark "$(cell_color "$val" "$ANR_RATE_RED" "$ANR_RATE_YELLOW" "${val}%")")"
-    fi
-  else
-    lines="${lines}
-崩溃　$(cell "$1" "$v" crash_free)"
+  # ── 判灯：值与告警行同一来源（.crash / .errtype / .perf）
+  cst="$(mv_ "$1" "$v" crash.state)"; cwhy="没取到"
+  if [ "$cst" != ok ]; then cwhy="$(state_text "$cst" "")"; elif [ "$(mv_ "$1" "$v" crash.sessions)" = 0 ]; then cwhy="没有会话，算不出"; fi
+  pwhy="样本不足"
+  if [ "$(mv_ "$1" "$v" perf.state)" != ok ]; then pwhy="$(state_text_perf "$(mv_ "$1" "$v" perf.state)" "$1" "$v" "$pmax" "$(mv_ "$1" "$v" adopt.sessions)")"; fi
+  cfr="$(awk -v r="$CRASH_FREE_RED" 'BEGIN{printf "%.2f", 100-r}')"; cfy="$(awk -v y="$CRASH_FREE_YELLOW" 'BEGIN{printf "%.2f", 100-y}')"
+  u="$(mv_ "$1" "$v" crash.crash_free_bad)"; s="$(mv_ "$1" "$v" crash.rate_pct)"
+  if [ "$cst" != ok ]; then u=""; s=""; fi
+  items="$(_hitem "crash-free 会话" "$u" "$cfr" "$cfy" "$(mv_ "$1" "$v" crash.crash_free_pct)%" "低于 ${CRASH_FREE_YELLOW}% 偏低，低于 ${CRASH_FREE_RED}% 亮红" "$cwhy")
+$(_hitem "崩溃率" "$s" "$CRASH_RATE_RED" "$CRASH_RATE_YELLOW" "${s}%" "超 ${CRASH_RATE_YELLOW}% 偏高，超 ${CRASH_RATE_RED}% 亮红" "$cwhy")"
+  if [ "$1" = and ]; then
+    s="$(mv_ "$1" "$v" errtype.anr_rate_pct)"; [ "$cst" = ok ] || s=""
+    items="${items}
+$(_hitem "ANR 率" "$s" "$ANR_RATE_RED" "$ANR_RATE_YELLOW" "${s}%" "超 ${ANR_RATE_YELLOW}% 偏高，超 ${ANR_RATE_RED}% 亮红" "$cwhy")"
   fi
-  lines="${lines}
-启动 P95　$(hmark "$(cell "$1" "$v" start_p95)")"
-  ws="$(mv_ "$1" "$v" perf.worst_screen)"; wp="$(mv_ "$1" "$v" perf.worst_slow)"
-  val="$(hmark "$(cell "$1" "$v" slow_all)")"
-  # 最差页只作括注、⛔ 不着色（它不是判灯值）
-  [ -n "$ws" ] && [ -n "$wp" ] && val="${val} <font color='grey'>（最差页 $(screen_brief "$ws") ${wp}%）</font>"
-  lines="${lines}
-慢帧　${val}"
-  val="$(hmark "$(cell "$1" "$v" frozen_all)")"
-  wp="$(mv_ "$1" "$v" perf.frozen)"
-  [ -n "$wp" ] && [ "$(mv_ "$1" "$v" perf.state)" = ok ] && val="${val} <font color='grey'>（最差页 ${wp}%）</font>"
-  lines="${lines}
-冻结　${val}"
-  if [ "$(mv_ "$1" "$v" perf.state)" = ok ]; then
-    val="$(mv_ "$1" "$v" perf.net_err)"
-    if [ -n "$val" ]; then val="$(hmark "$(cell_color "$val" "$NET_ERR_RED" "$NET_ERR_YELLOW" "${val}%")")"; else val='— 样本不足'; fi
-  else val="$(cell "$1" "$v" net_err)"; fi
-  lines="${lines}
-接口错误　${val}"
+  s="$(p95_judged "$1" "$v")"; u="$(mv_ "$1" "$v" perf.p95)"
+  if [ -n "$u" ]; then u="只有 $(mv_ "$1" "$v" perf.start_samples) 个启动样本，${u}ms 仅供参考"; fi
+  items="${items}
+$(_hitem "启动 P95" "$s" "$START_P95_RED" "$START_P95_YELLOW" "${s}ms" "超 ${START_P95_YELLOW} 偏高，超 ${START_P95_RED} 亮红" "${u:-$pwhy}")"
+  s="$(mv_ "$1" "$v" perf.slow_all)"
+  items="${items}
+$(_hitem "慢帧" "$s" "$SLOW_FRAME_RED" "$SLOW_FRAME_YELLOW" "${s}%" "超 ${SLOW_FRAME_YELLOW}% 偏高，超 ${SLOW_FRAME_RED}% 亮红" "$pwhy")"
+  s="$(mv_ "$1" "$v" perf.frozen_all)"
+  items="${items}
+$(_hitem "冻结" "$s" "$FROZEN_RED" "$FROZEN_YELLOW" "${s}%" "超 ${FROZEN_YELLOW}% 偏高，超 ${FROZEN_RED}% 亮红" "$pwhy")"
+  s="$(mv_ "$1" "$v" perf.net_err)"
+  items="${items}
+$(_hitem "接口错误" "$s" "$NET_ERR_RED" "$NET_ERR_YELLOW" "${s}%" "超 ${NET_ERR_YELLOW}% 偏高，超 ${NET_ERR_RED}% 亮红" "$pwhy")"
+  # ── 全部指标：崩溃三窗（24 小时 / 7 天 / 30 天）、性能三窗（最近完整日 / 7 天 / 30 天）
+  for key in crash_free_pct rate_pct anr_rate_pct devices; do
+    [ "$key" != anr_rate_pct ] || [ "$1" = and ] || continue
+    case "$key" in (crash_free_pct) lab="crash-free 会话";; (rate_pct) lab="崩溃率";; (anr_rate_pct) lab="ANR 率";; (*) lab="设备数";; esac
+    row="$lab"; miss="没取到"
+    if [ "$cwhy" != 没取到 ]; then miss="没有数据"; fi   # 原因写在上面的结论里，格子里只放短词（长了会折行、对不齐）
+    for d in 1 "$CRASH_DAYS" 30; do
+      s="$(mv_ "$1" "$v" "crashw.$d.$key")"; u="$(mv_ "$1" "$v" "crashw.$d.sessions")"
+      case "$key" in
+        (crash_free_pct) row="$row	$(_hcell "$(mv_ "$1" "$v" "crashw.$d.crash_free_bad")" "$cfr" "$cfy" "%" "$u" "$SAMPLE_SESSION_MIN" "$s")";;
+        (rate_pct)       row="$row	$(_hcell "$s" "$CRASH_RATE_RED" "$CRASH_RATE_YELLOW" "%" "$u" "$SAMPLE_SESSION_MIN")";;
+        (anr_rate_pct)   row="$row	$(_hcell "$s" "$ANR_RATE_RED" "$ANR_RATE_YELLOW" "%" "$u" "$SAMPLE_SESSION_MIN")";;
+        (*)              row="$row	${s:-没取到}";;
+      esac
+    done
+    crows="${crows}${row}
+"
+  done
+  for key in p95 slow_all frozen_all net_err; do
+    case "$key" in (p95) lab="启动 P95";; (slow_all) lab="慢帧";; (frozen_all) lab="冻结";; (*) lab="接口错误";; esac
+    row="$lab"
+    for d in 1 "$PERF_DAYS" 30; do
+      s="$(mv_ "$1" "$v" "perfw.$d.$key")"
+      # 三种缺法分开写：这一端没有数据（停更等，原因在结论里）/ 查到了但样本不够 / 查询没成
+      if [ "$d" = "$PERF_DAYS" ]; then miss="$([ "$pwhy" = 样本不足 ] && echo 样本不足 || echo 没有数据)"
+      elif [ -n "$(mv_ "$1" "$v" "perfw.$d.start_samples")" ]; then miss="样本不足"; else miss=""; fi
+      case "$key" in
+        (p95)        row="$row	$(_hcell "$s" "$START_P95_RED" "$START_P95_YELLOW" "ms" "$(mv_ "$1" "$v" "perfw.$d.start_samples")" "$PERF_P95_SAMPLE_MIN")";;
+        (slow_all)   row="$row	$(_hcell "$s" "$SLOW_FRAME_RED" "$SLOW_FRAME_YELLOW" "%")";;
+        (frozen_all) row="$row	$(_hcell "$s" "$FROZEN_RED" "$FROZEN_YELLOW" "%")";;
+        (*)          row="$row	$(_hcell "$s" "$NET_ERR_RED" "$NET_ERR_YELLOW" "%")";;
+      esac
+    done
+    prows="${prows}${row}
+"
+  done
+  # 最差页只作线索、⛔ 不着色；次数必须带（94% 在 3 次打开和 3000 次打开上不是一回事）
+  s="$(mv_ "$1" "$v" perf.worst_slow)"
+  if [ -n "$s" ]; then worst="慢帧最差页 $(screen_brief "$(mv_ "$1" "$v" perf.worst_screen)") ${s}%（$(mv_ "$1" "$v" perf.worst_samples) 次）"; fi
+  s="$(mv_ "$1" "$v" perf.frozen)"
+  if [ -n "$s" ]; then worst="${worst} · 冻结最差页 $(screen_brief "$(mv_ "$1" "$v" perf.frozen_screen)") ${s}%（$(mv_ "$1" "$v" perf.frozen_samples) 次）"; fi
+  s="$(mv_ "$1" "$v" perfw.30.start_samples)"
+  if [ -n "$s" ] && [ "$s" != 0 ] && [ "$s" = "$(mv_ "$1" "$v" perf.start_samples)" ]; then same=true; fi
   # ⛔ 最新版必须可见（版本口径「让新版本被看见」）：判定版本因小样本回退时，最新版另起一行
   if [ -n "$nv" ] && [ "$nv" != "$v" ]; then
-    local ib="" ibn
-    ibn="$(internal_build "$1" "$nv")"
-    [ -n "$ibn" ] && ib=" · 内部构建"
-    lines="${lines}
-<font color='grey'>最新版 ${nv} · $(mv_ "$1" "$nv" adopt.devices) 设备$(sample_note "$1" "$nv")${ib}</font>"
+    if [ -n "$(internal_build "$1" "$nv")" ]; then ib=" · 内部构建"; fi
+    newest="最新版 ${nv} · $(mv_ "$1" "$nv" adopt.devices) 设备$(sample_note "$1" "$nv")${ib}"
   fi
+  s="$(perf_stale_of "$1")"
+  if [ -n "$s" ]; then u="$(perf_max_of "$1")"; stale="性能数据停更 ${s} 天，截至 ${u:5:5}"; fi
+  s="$(sample_note "$1" "$v")"
   CELL_BREVITY=0
-  printf '%s' "$lines"
+  jq -cn --arg n "$2" --arg v "$v" --arg note "$s" --arg nw "$newest" --argjson w "$wins" --arg it "$items" --arg cr "$crows" --arg pr "$prows" \
+    --arg worst "$worst" --arg stale "$stale" --argjson same "$same" --arg cd "$CRASH_DAYS 天" --arg pd "$PERF_DAYS 天" --arg lcd "${PERF_LCD:5}" '
+    def lines($s): $s | split("\n") | map(select(. != "") | split("\t"));
+    {name:$n, ver:$v, note:$note, newest:$nw, wins:$w, worst:$worst, stale:$stale, same30:$same,
+     items:(lines($it) | map({name:.[0], st:.[1], val:.[2], hint:.[3], why:.[4]})),
+     crash:{head:["崩溃", "24 小时", $cd, "30 天"], rows:lines($cr)},
+     perf:{head:["性能", (if $lcd == "" then "最近一天" else $lcd end), $pd, "30 天"], rows:lines($pr)}}'
 }
 
 # ── 红灯下钻（design D5）：亮红才出，全卡最多 CARD_DRILL_MAX 张图 ──
@@ -2219,9 +2362,9 @@ qdrill_startup() { # $1=perf表 $2=版本 → TSV「os_major n p95 slow」（无
   [ -n "$_out" ] && printf '%s\n' "$_out" | csv2tsv
   return 0
 }
-_drill_trend() { # $1=本版值 $2=上一版值 $3=上一版 $4=单位 → 「对比上一版 1.8.1：2369ms → 本版 2231ms（在改善）」
+_drill_trend() { # $1=本版值 $2=上一版值 $3=上一版 $4=单位 → 「近 7 天对比上一版 1.8.1：2369ms → 本版 2231ms（在改善）」
   { [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ]; } || { printf ''; return 0; }
-  printf '对比上一版 %s：%s%s → 本版 %s%s（%s）' "$3" "$2" "$4" "$1" "$4" \
+  printf '近 %s 天对比上一版 %s：%s%s → 本版 %s%s（%s）' "$PERF_DAYS" "$3" "$2" "$4" "$1" "$4" \
     "$(awk -v c="$1" -v p="$2" 'BEGIN{ if (p+0==0) print "无可比"; else if ((c-p)/p > 0.05) print "在变差"; else if ((p-c)/p > 0.05) print "在改善，属老问题"; else print "持平，属老问题" }')"
 }
 _chart() { # $1=values JSON [{k,v}] $2=红线（可空）$3=红线标签 → chart 元素 JSON
@@ -2256,7 +2399,7 @@ drill_platform() { # $1=plat键 $2=平台名
   # 「对比上一版」那句与退化判定同一门槛：上一版样本撑不住就不给对比（不给比给错强）
   pv="$(cmp_prev_ver_of "$1" "$v")"
   # 启动 P95 → 系统版本分桶
-  c="$(mv_ "$1" "$v" perf.p95)"
+  c="$(p95_judged "$1" "$v")"
   if [ "$DRILL_N" -lt "$CARD_DRILL_MAX" ] && [ "$(traffic_light "$c" "$START_P95_RED" "$START_P95_YELLOW")" = red ]; then
     tsv="$(qdrill_startup "$tbl" "$v")"
     if [ -n "$tsv" ]; then
@@ -2281,7 +2424,8 @@ drill_platform() { # $1=plat键 $2=平台名
     fi
   fi
   # 慢帧 / 冻结 → 页面（perf-screens.sql 已取：screen,samples,slow_pct,frozen_pct,p50）
-  f="$TMP/screens-$1-$v.csv"
+  # ⛔ 用全部页面那份：screens-*.csv 只有慢帧前 10，冻结最差的页面多半不在里面
+  f="$TMP/screens-all-$1-$v.csv"
   for _m in "slow_all:慢帧:3:$SLOW_FRAME_RED:$SLOW_FRAME_YELLOW" "frozen_all:冻结率:4:$FROZEN_RED:$FROZEN_YELLOW"; do
     [ "$DRILL_N" -lt "$CARD_DRILL_MAX" ] || break
     IFS=: read -r _k _lbl _col _r _y <<< "$_m"
@@ -2334,7 +2478,7 @@ fi
 
 # 三个时间窗的次数 / 走势 / 集中度，Firebase 看板的用户口径与标记（change crash-card-firebase-windows）。
 # ⛔ 只加展示字段，不参与分档——档位在上面已经定了。标记只查 🚨（每条一次接口调用）。
-CONSOLE_JSON="$(console_stats_fetch "$RUN_EPOCH" "$CRASH_DAYS" "$_own_urg")"
+CONSOLE_JSON="$(console_stats_fetch "$RUN_EPOCH" "$CRASH_DAYS,1,30" "$_own_urg")"
 CF_ALL_LINE="$(allver_cf_line "$CRASH_DAYS" "$(console_users_pct "$CONSOLE_JSON" ios)" "${IOS_CF_ALL:-}" "$(console_users_pct "$CONSOLE_JSON" android)" "${AND_CF_ALL:-}")"
 if [ "$(printf '%s' "$TIERS_JSON" | jq 'length')" -gt 0 ]; then
   TIERS_JSON="$(issue_win_apply "$TIERS_JSON" "$(issue_win_rows "$TIERS_JSON" "$IOS_CRASH_TBL" "$AND_CRASH_TBL")" "$CONSOLE_JSON")"
@@ -2355,11 +2499,11 @@ CARD_NOTES="$(printf '%s\n' "$SUMMARY_MD" | grep -v '^$' \
 #    卡片上带 🔴 会与 🚨 档混读（10-11 DRY RUN 实见）。具体哪些 issue 要动手，看 🚨 段。
 [ -n "$VERSION_NOTES_MD" ] && CARD_NOTES="${VERSION_NOTES_MD}${CARD_NOTES:+
 $CARD_NOTES}"
-# 判灯口径变更的首周注记（change crash-report-attention-tiers，design Risks）：慢帧 / 冻结改用平台整体值后，
-# Android 的灯会从 🔴 变 🟡——那是口径变化，⛔ 不是性能改善。截止日到了自动不再出现。
-JUDGE_CHANGE_NOTE_UNTIL="${CRASH_REPORT_JUDGE_CHANGE_NOTE_UNTIL:-2026-10-25}"
+# 判灯口径变更的首周注记：性能判灯从看 3 天改成看 7 天（change crash-card-health-windows），灯的变化可能来自口径，
+# ⛔ 不能让人读成性能变好或变差。截止日到了自动不再出现。
+JUDGE_CHANGE_NOTE_UNTIL="${CRASH_REPORT_JUDGE_CHANGE_NOTE_UNTIL:-2027-01-06}"
 if [[ "$DAY" < "$JUDGE_CHANGE_NOTE_UNTIL" ]] || [ "$DAY" = "$JUDGE_CHANGE_NOTE_UNTIL" ]; then
-  _jcn="ℹ️ 本周起慢帧 / 冻结判灯改用平台整体值（原为最差页）——灯由红变黄是口径变化，不是性能改善；最差页仍在括注里"
+  _jcn="ℹ️ 性能指标改看近 ${PERF_DAYS} 天（原来看 3 天），这几天灯有变化可能是口径不同，不一定是性能变了"
   CARD_NOTES="${CARD_NOTES:+$CARD_NOTES
 }${_jcn}"
 fi
@@ -2403,10 +2547,11 @@ HEADER_TITLE="📊 崩溃日报 · ${DAY:5} $TS_HM · ${HEADER_VERDICT}"   # 与
 HEADER_SUB="判定版本 iOS ${IOS_ALERT_VER:-—} · Android ${AND_ALERT_VER:-—}"
 SESS_FALLBACK_NOTE=""
 { [ "$SESS_IOS_FALLBACK" = 1 ] || [ "$SESS_AND_FALLBACK" = 1 ]; } && SESS_FALLBACK_NOTE="；⚠️ 放量回退批量表（可能停更）"
-HEALTH_IOS="$(health_md ios iOS)"; HEALTH_AND="$(health_md and Android)"
-HEALTH_FOOT="用户口径 = Firebase 看板顶部那个数（${CRASH_DAYS} 天） · 性能 ${PERF_DAYS}d：$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL") · 崩溃 ${CRASH_DAYS}d · 只给超阈值的数字上色，灯按平台分判"
-NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本合计值不输出。分档：🚨 = 复发且近 %s 天仍有事件 / 新增·回归 ≥%s 台 / 长期 ≥%s 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥%s%%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。\n取数区间 性能 %sd：%s\n取数区间 放量 %sd：%s\n取数区间 崩溃 %sd：%s%s\n24 小时 / 7 天 / 30 天次数与台数按全部版本算，与 Firebase 同口径；紧急判定仍只看报告版本 · 会话口径 crash-free 为下界估计，与用户口径不可比 · ANR 率与 Play 门槛口径不同 · 慢帧 >16ms / 冻结 >700ms 为帧级占比，判灯用平台整体值、最差页只作线索' \
-  "$VERSION_COUNT" "$CRASH_DAYS" "$TIER_NEW_MIN" "$TIER_LONG_MIN" "$PERF_REGRESS_PCT" \
+HEALTH_JSON="$(printf '%s\n%s' "$(health_data ios iOS ios)" "$(health_data and Android android)" | jq -cs '.')"
+HEALTH_HEAD="大字 = 全部版本的用户 crash-free，和 Firebase 看板同一个算法"
+HEALTH_FOOT="底色：蓝 = 都正常，橙 = 有偏高，红 = 有亮红，灰 = 有数据没取到 · 底色和超线告警都看 ${CRASH_DAYS} 天"
+NOTE_MD="$(printf '只统计最新 %s 个版本 + 告警判定版本；跨版本合计值不输出。分档：🚨 = 复发且近 %s 天仍有事件 / 新增·回归 ≥%s 台 / 长期 ≥%s 台 / 崩溃率·ANR 红档 / 性能近 %s 天比上一版差 ≥%s%%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。\n取数区间 性能 %sd：%s\n取数区间 放量 %sd：%s\n取数区间 崩溃 %sd：%s%s\n24 小时 / 7 天 / 30 天次数与台数按全部版本算，与 Firebase 同口径；紧急判定仍只看报告版本 · 会话口径 crash-free 为下界估计，与用户口径不可比 · ANR 率与 Play 门槛口径不同 · 慢帧 >16ms / 冻结 >700ms 为帧级占比，判灯用平台整体值、最差页只作线索' \
+  "$VERSION_COUNT" "$CRASH_DAYS" "$TIER_NEW_MIN" "$TIER_LONG_MIN" "$PERF_REGRESS_DAYS" "$PERF_REGRESS_PCT" \
   "$PERF_DAYS"  "$(win_days "$PERF_WIN_START" "$PERF_LCD" "$RUN_EPOCH" "$DATA_UNTIL")" \
   "$DAYS"       "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$DAYS" "$ADOPTION_UNTIL")" \
   "$CRASH_DAYS" "$(win_compact "$RUN_EPOCH" "$TZ_LABEL" "$CRASH_DAYS" "$CRASH_UNTIL")" "$SESS_FALLBACK_NOTE")"
@@ -2431,9 +2576,9 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
   --arg hc "$HEADER_COLOR" --arg ht "$HEADER_TITLE" --arg hs "$HEADER_SUB" \
   --argjson nu "${TIER_N_URGENT:-0}" --argjson nw "${TIER_N_WATCH:-0}" \
   --argjson tiers "$TIERS_JSON" --argjson metric "$TIER_METRIC" \
-  --arg hi "$HEALTH_IOS" --arg ha "$HEALTH_AND" --arg hf "$HEALTH_FOOT" \
+  --argjson health "$HEALTH_JSON" --arg hh "$HEALTH_HEAD" --arg hf "$HEALTH_FOOT" \
   --argjson drill "$DRILL_ELEMS" --arg qf "$QFAIL_NOTE" --arg none "$NO_URGENT" --arg notes "$CARD_NOTES" --arg wx "$WATCH_EXTRA_TABLE" --arg nm "$NOTE_MD" \
-  --arg tally "$TALLY_MD" --argjson fb "$FIX_BLOCK" --arg npend "${FIX_N_PEND:-0}" "$(issue_card_defs)"'
+  --arg tally "$TALLY_MD" --argjson fb "$FIX_BLOCK" --arg npend "${FIX_N_PEND:-0}" "$(issue_card_defs)$(health_card_defs)"'
   def g($s): "<font color=\u0027grey\u0027>" + $s + "</font>";
   def pn: if .plat == "ios" then "iOS" else "Android" end;
   def lk: if (.url // "") != "" then "[\(.id[0:8])](\(.url))" else .id[0:8] end;
@@ -2503,13 +2648,8 @@ CARD_JSON="$(jq -n --argjson winmax "$WIN_MAX" \
                 else "" end)
                + (if $wx != "" then (if ($w | length) > 0 then "\n\n" else "" end) + $wx else "" end))]
           end)
-       + [{tag:"hr", margin:"12px 0px 4px 0px"},
-          {tag:"markdown", content:("**📈 健康度**　" + g("判定版本 · 只给超阈值的数字上色"))},
-          {tag:"column_set", flex_mode:"none", horizontal_spacing:"8px",
-           columns:[ ($hi, $ha) | select(. != "")
-                     | {tag:"column", width:"weighted", weight:1, background_style:"grey-50",
-                        padding:"8px 10px 8px 10px", elements:[{tag:"markdown", content:.}]} ]},
-          {tag:"markdown", content:g($hf)}]
+       + [{tag:"hr", margin:"12px 0px 4px 0px"}, {tag:"markdown", content:("**📈 健康度**　" + g($hh))}]
+       + ($health | health_elems($hf))
        + $drill
        + (if $notes != "" then [{tag:"markdown", content:$notes, margin:"8px 0px 0px 0px"}] else [] end)
        + [{tag:"hr"},
@@ -2554,7 +2694,7 @@ _tm="$(printf '%s' "$TIER_METRIC" | jq -r '.[] | "- \(.title) — \(.tag)：\(.w
 }$_tm"
 [ -n "$TIER_MD_URGENT" ] || TIER_MD_URGENT="$NO_URGENT"
 TIER_MD_WATCH="$(tier_md_list watch)"
-HEALTH_MD_PLAIN="$(printf '%s\n\n%s' "$HEALTH_IOS" "$HEALTH_AND" | sed -e "s|<font color='grey'>||g" -e "s|<font color=[a-z']*>||g" -e 's|</font>||g')"
+HEALTH_MD_PLAIN="$(jq -rn --argjson h "$HEALTH_JSON" --arg f "$HEALTH_FOOT" "$(health_card_defs)"' $h | health_plain($f)')"
 # ⛔ 带全角 / `·` 的段落先条件赋值再拼接，禁 ${var:+…}（CLAUDE.md 硬约束：bash 3.2 会把多字节并进变量名）
 _md_watch=""; [ -n "$TIER_MD_WATCH" ] && _md_watch="
 **👀 观察 · 今天不用动**
@@ -2574,9 +2714,9 @@ ${FIX_BLOCK_PLAIN}
 
 ${TALLY_PLAIN}
 ${_md_watch}
-**📈 健康度**
+**📈 健康度** ${HEALTH_HEAD}
+
 ${HEALTH_MD_PLAIN}
-${HEALTH_FOOT}
 ${DRILL_MD:+
 $DRILL_MD
 }${CARD_NOTES:+
@@ -3014,7 +3154,7 @@ REPORT="$STATE/reports/$DAY-daily.md"
   printf '%s\n\n' "$TALLY_PLAIN"
   if [ -n "$TIER_MD_WATCH" ]; then printf '**👀 观察 · 今天不用动**\n\n%s\n\n' "$TIER_MD_WATCH"; fi
   if [ -n "$DRILL_MD" ]; then printf '**🔍 红灯下钻**\n\n%s\n\n' "$DRILL_MD"; fi
-  printf '> 分档规则：%s\n\n' "🚨 = 复发且近 ${CRASH_DAYS} 天仍有事件 / 新增·回归 ≥${TIER_NEW_MIN} 台 / 长期 ≥${TIER_LONG_MIN} 台 / 崩溃率·ANR 红档 / 性能比上一版差 ≥${PERF_REGRESS_PCT}%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。"
+  printf '> 分档规则：%s\n\n' "🚨 = 复发且近 ${CRASH_DAYS} 天仍有事件 / 新增·回归 ≥${TIER_NEW_MIN} 台 / 长期 ≥${TIER_LONG_MIN} 台 / 崩溃率·ANR 红档 / 性能近 ${PERF_REGRESS_DAYS} 天比上一版差 ≥${PERF_REGRESS_PCT}%；🔧 = 有修复提交的 issue（复发、已修未发版逐条列出）；其余 👀。台数 = 报告版本内 FATAL 受影响安装。"
 
   printf '## 一、汇总\n\n'
   if [ -n "$QFAIL_NOTE" ] && [ -z "$SUMMARY_MD" ]; then printf '取到的指标没有超阈值\n\n'; else printf '%s\n\n' "$STATUS_MD"; fi
@@ -3140,7 +3280,7 @@ REPORT="$STATE/reports/$DAY-daily.md"
   printf -- '  - ⚠️ **会话**口径，与 Firebase 控制台首屏、应用商店的**用户**口径**不同，不可直接对照**。\n'
   printf -- '  - ⚠️ 用户口径只有**全版本**的，取自 Firebase（= 看板顶部那个数，近 7 天）；分版本的算不出：两个数据源的用户标识不同源（`installation_uuid` 64 字符十六进制 vs `instance_id` 22 字符 base64url，实测关联 0 行）。\n'
   printf -- '  - ⚠️ 本值为**下界估计**：分子分母取自两张表，未出现在会话表里的崩溃会话仍计入分子，故真实值**不低于**所示数字。\n'
-  printf -- '- **慢帧 / 冻结**：帧级占比（单帧 >16ms / >700ms），「最差页」为该窗口内慢帧率最高的页面。\n'
+  printf -- '- **慢帧 / 冻结**：帧级占比（单帧 >16ms / >700ms），「最差页」慢帧、冻结各取各的：窗口内该比率最高的页面（样本 ≥20 次）。\n'
   printf -- '- **数据缺失三态**：`表未同步`（表不存在）/ `数据未同步`（表整体无数据）/ `该版本无数据`（表有数据但该版本 0 行，新版在滞后的性能表里属常态）。\n'
   printf -- '- **环比**：卡片「对比」列 = 最新版 − 上一版；本节 DoD/WoW = 同版本天级单日值。两者口径不同，不可混读。\n'
   printf -- '- **ANR**：仅 Android（iOS 系统层无此概念，数据源不产出该 `error_type`；iOS 的卡顿信号见冻结率与慢帧）。ANR 率 = ANR 事件数 / 会话数，与崩溃率同分母、内部可比；**与 Google Play 的「用户感知 ANR 率」（日活用户分母）口径不同，不可直接对照商店门槛判定是否达标**。\n'
@@ -3166,7 +3306,7 @@ if [ "$DRY_RUN" = "1" ]; then
   mkdir -p "$STATE/publish"
   printf '%s\n' "$CARD_JSON" > "$STATE/publish/card.json"
   jq empty "$STATE/publish/card.json" && echo "  ✅ card.json 合法（jq empty 通过）"
-  echo "  card.json 字节数：$(wc -c < "$STATE/publish/card.json" | tr -d ' ')"
+  echo "  card.json 字节数：$(wc -c < "$STATE/publish/card.json" | tr -d ' ')，表格 $(card_tables "$CARD_JSON") 张"
   echo "（完整报告见 $REPORT · 快照与历史未写入，不影响明日基准）"
   audit run.end "" '{"ok":true,"dry_run":true}'
   RUN_COMPLETED=1; exit 0   # 合法提前退出，必须置哨兵
@@ -3490,7 +3630,7 @@ build_report_xml() {
     printf '  <p>版本过滤：三段只统计最新 %s 个版本；版本清单取自 firebase_sessions 活表，按版本号排序（非会话量）。会话量 top2 不在其中时补「主力」列。</p>\n' "$VERSION_COUNT"
     printf '  <p>崩溃：BigQuery firebase_crashlytics 事件级（含已关闭 issue）。崩溃率 = 事件数 / 会话数；分母为 0 显示「无法计算」。</p>\n'
     printf '  <p>Crash-free 会话率 = 1 − 崩溃会话数 / 会话数，只计致命崩溃。<b>会话口径，与控制台首屏的用户口径不同、不可直接对照</b>（用户口径只有全版本的，取自 Firebase；分版本的算不出：两个数据源的用户标识不同源）。本值为<b>下界估计</b>，真实值不低于所示数字。</p>\n'
-    printf '  <p>慢帧 / 冻结：帧级占比（单帧 &gt;16ms / &gt;700ms），「最差页」为窗口内慢帧率最高的页面。</p>\n'
+    printf '  <p>慢帧 / 冻结：帧级占比（单帧 &gt;16ms / &gt;700ms），「最差页」慢帧、冻结各取各的：窗口内该比率最高的页面（样本 ≥20 次）。</p>\n'
     printf '  <p>缺数三态：表未同步（表不存在）/ 数据未同步（表整体无数据）/ 该版本无数据（表有数据但该版本 0 行，新版在滞后的性能表里属常态）。</p>\n'
     printf '  <p>环比：卡片「对比」列 = 最新版 − 上一版；本节 DoD/WoW = 同版本天级单日值。两者口径不同，不可混读。</p>\n'
     printf '  <p>数据截止：性能 %s · 放量 %s · 崩溃 %s</p>\n' "$DATA_UNTIL" "$ADOPTION_UNTIL" "$CRASH_UNTIL"

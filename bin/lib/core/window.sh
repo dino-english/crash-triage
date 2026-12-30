@@ -109,6 +109,71 @@ issue_card_defs() {
 JQ
 }
 
+# 日报 📈 健康度（change crash-card-health-windows）。卡片和群消息文字版都从同一份数据出，⛔ 不各写一份（F35）。
+# 数据由 crash-daily.sh 的 health_data 组好，每端一个对象：
+#   {name, ver, note, newest, wins:[{k,u,s}], items:[{name,st,val,hint,why}], crash:{head,rows}, perf:{head,rows}, worst, stale, same30}
+#   stale = 这一端性能数据停更的说明（空 = 没停更）；有它就不给蓝底
+#   st = red / yellow / green / miss，判定在 health_data 里走 traffic_light，⛔ 这里只摆放、不判定。
+#   health_elems($foot)   → 卡片元素数组：每端一个色底块（三个窗口 + 结论），下面一个收起的「全部指标」面板
+#   health_plain($foot)   → 群消息用的 markdown
+# 底色：蓝 = 都正常，橙 = 有偏高，红 = 有亮红，灰 = 有指标没取到且其余正常。⛔ 全版本的数字不判灯、不上色。
+health_card_defs() {
+  cat <<'JQ'
+  def hgrey($s): "<font color='grey'>" + $s + "</font>";
+  def hpct: if . == "" then "没取到" else . + "%" end;
+  def hverdict:
+    (.items | length) as $n
+    | [.items[] | select(.st == "red")] as $r | [.items[] | select(.st == "yellow")] as $y | [.items[] | select(.st == "miss")] as $m
+    # crash-free 是越低越差，混在里面时不能笼统说「偏高」
+    | (if any($y[]; .name | startswith("crash-free")) then "项超黄线" else "项偏高" end) as $yw
+    | (if ($m | length) == 0 then "" else hgrey("，\($m | length) 项没有数据") end) as $mt
+    | . as $h | (if ($r | length) > 0 then
+         {bg:"red-50", t:("🔴 <font color='red'>\($n) 项里 \($r | length) 项亮红" + (if ($y | length) > 0 then "，\($y | length) \($yw)" else "" end) + "</font>" + $mt)}
+       elif ($y | length) > 0 then {bg:"orange-50", t:("🟡 <font color='orange'>\($n) 项里 \($y | length) \($yw)</font>" + $mt)}
+       elif ($m | length) > 0 then {bg:"grey-50", t:("⚠️ \($n) 项里 \($m | length) 项没有数据" + (if ($m | length) < $n then "，其余正常" else "" end))}
+       elif .stale != "" then {bg:"grey-50", t:"⚠️ \($n) 项都没超线，但性能是旧数据"}
+       else {bg:"blue-50", t:"✅ <font color='blue'>\($n) 项指标都正常</font>"} end)
+    + {lines:([ $r[] | "\(.name) <font color='red'>**\(.val)**</font>" + hgrey("　" + .hint) ]
+              + [ $y[] | "\(.name) <font color='orange'>**\(.val)**</font>" + hgrey("　" + .hint) ]
+              + [ $m | group_by(.why)[] | hgrey("没有数据：" + ([.[].name] | join("、")) + "（" + .[0].why + "）") ] + (if $h.stale == "" then [] else [hgrey("⚠️ " + $h.stale)] end))};
+  def hbottom: if .ver == "" then "⚠️ 没有判定版本，只有全部版本的数" else
+    hverdict as $v | ([ "**\(.ver)**\(.note)　" + $v.t ] + $v.lines + (if .newest == "" then [] else [hgrey(.newest)] end)) | join("\n") end;
+  def htable: "| " + (.head | join(" | ")) + " |\n|" + ([ .head[] | "---|" ] | join("")) + "\n" + ([ .rows[] | "| " + join(" | ") + " |" ] | join("\n"));
+  # 卡片里的明细用分栏对齐，⛔ 不用表格：一张卡最多 5 张表（markdown 表格也算），其余段落已用 4 张，超了整张卡拒收（F88）。
+  # 每行靠换行对齐，格子里 ⛔ 不放会折行的长文；小字号是为了手机上「crash-free 会话」不折行。
+  def hgrid: . as $g | {tag:"column_set", flex_mode:"none", horizontal_spacing:"6px", columns:[ range($g.head | length) as $i
+    | {tag:"column", width:"weighted", weight:(if $i == 0 then 3 else 2 end), elements:[{tag:"markdown", text_size:"notation",
+       content:([ if $i == 0 then "**\($g.head[0])**" else hgrey($g.head[$i]) end ] + [ $g.rows[][$i] ] | join("\n"))}]} ]};
+  def hnote: [ .[] | select(.same30) | "\(.name) \(.ver)" ] as $s
+    | "性能数据晚约 2 天导出，第一列是最近一个完整日" + (if ($s | length) == 0 then "" else "；" + ($s | join("、")) + " 的性能数据都在近 7 天内，30 天与 7 天相同" end);
+  def htitle: ([ .[].ver ] | unique) as $u | if ($u | length) == 1 then $u[0] else ([ .[] | "\(.name) \(.ver)" ] | join(" · ")) end;
+  def health_elems($foot):
+    if length == 0 then [{tag:"markdown", content:hgrey("本轮没取到数据")}] else
+    [ .[] | {tag:"column_set", flex_mode:"none", background_style:(if .ver == "" then "grey-50" else hverdict.bg end), margin:"4px 0px 4px 0px",
+        columns:[{tag:"column", width:"weighted", weight:1, padding:"8px 8px 8px 8px", vertical_spacing:"6px",
+          elements:[{tag:"markdown", content:"**\(.name)**"},
+            {tag:"column_set", flex_mode:"none", horizontal_spacing:"6px",
+             columns:[ .wins[] | {tag:"column", width:"weighted", weight:1, background_style:"bg-white", padding:"6px 4px 6px 4px",
+               elements:[{tag:"markdown", text_align:"center", content:(hgrey(.k) + "\n**" + (.u | hpct) + "**\n" + hgrey("会话 " + (.s | hpct)))}]} ]},
+            {tag:"markdown", content:hbottom}]}]} ]
+    + ([ .[] | select(.ver != "") ] as $p | if ($p | length) == 0 then [] else
+      [{tag:"collapsible_panel", expanded:false, margin:"4px 0px 0px 0px",
+        header:{title:{tag:"markdown", content:(($p | htitle) + " 全部指标 " + hgrey("· 点开看"))}, vertical_align:"center",
+                icon:{tag:"standard_icon", token:"down-small-ccm_outlined", size:"16px 16px"}, icon_position:"right", icon_expanded_angle:-180},
+        border:{color:"grey", corner_radius:"5px"}, padding:"6px 8px 6px 8px",
+        elements:([ $p[] | {tag:"markdown", content:"**\(.name) \(.ver)**"}, (.crash | hgrid), (.perf | hgrid),
+                           (if .worst == "" then empty else {tag:"markdown", content:hgrey(.worst)} end) ]
+                  + [{tag:"markdown", content:hgrey($p | hnote)}])}] end)
+    + [{tag:"markdown", content:hgrey($foot)}] end;
+  def health_plain($foot):
+    [ .[] | "**\(.name)**\n全部版本用户 crash-free：" + ([ .wins[] | "\(.k) \(.u | hpct)" ] | join(" · "))
+            + "（会话 " + ([ .wins[] | .s | hpct ] | join(" / ")) + "）\n" + hbottom
+            + (if .ver == "" then "" else "\n\n" + (.crash | htable) + "\n\n" + (.perf | htable) + (if .worst == "" then "" else "\n\n" + .worst end) end) ]
+    + (if length == 0 then ["本轮没取到数据"] else [ ([ .[] | select(.ver != "") ] | if length == 0 then "" else hnote + "\n" end) + $foot ] end)
+    | join("\n\n") | gsub("<font color=[a-z\u0027]*>"; "") | gsub("</font>"; "");
+JQ
+}
+
 # 全版本 crash-free 两行：用户口径（Firebase 看板顶部那个数）+ 会话口径。⛔ 取不到写「没取到」，不留空也不写 0。
 allver_cf_md() { # $1=用户口径（两位小数，不带 %；空=没取到） $2=会话口径（同） $3=行间分隔
   local u="— 本轮没取到" s="— 本轮没取到"

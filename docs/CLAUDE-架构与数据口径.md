@@ -164,7 +164,7 @@ L2 拆两层，**数据不依赖模型**：
 
 ### 数据口径（改数字前必读）
 
-- **三张表同步节奏不同，窗口也不同**：性能 `PERF_DAYS=3`（批量表滞后 ~2 天）、放量 `DAYS=1`（sessions REALTIME）、崩溃 `CRASH_DAYS=7`（对齐 MCP 默认 7 天窗）。
+- **三张表同步节奏不同，窗口也不同**：性能 `PERF_DAYS=7`（7 个完整日；批量表滞后 ~2 天，2026-12-30 前是 3）、放量 `DAYS=1`（sessions REALTIME）、崩溃 `CRASH_DAYS=7`（对齐 MCP 默认 7 天窗）。
 - **取数区间起止双写**（2026-08-18 起）：卡片与文档都标注每段的 `起 → 止`，双时区（`+08` 与 UTC）。
   - **起点 = 本次跑批时刻 − N 天**，因为所有滚动窗口 SQL 都是 `WHERE event_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {{DAYS}} DAY)`——下界锚在跑批时刻而非数据最新时刻，故由 shell 直接算出，**不额外查 BigQuery**。
   - **终点 = 各表 `MAX(event_timestamp)`**（L1 复用已有的 `table_max()`；L2 原本没有时间戳，新增 2 次查询）。
@@ -238,7 +238,7 @@ L2 拆两层，**数据不依赖模型**：
 - **两张性能表按导入日分区**（`bq show` 的 `timePartitioning` 只有 `type: DAY`、没有 `field`），`DATE(event_timestamp)` 过滤**裁不掉分区**：改前每条性能查询都扫全表的相关列，生产 12-21 那次日报 80 条查询计费 78.3 GiB，其中性能表约 77 GiB（`INFORMATION_SCHEMA.JOBS`）。
 - **规则**：凡按日期窗口查性能表，必须再带 `_PARTITIONDATE >= DATE_SUB(<窗口起日>, INTERVAL 2 DAY)`，⛔ 不设上界。
   - 依据：全表（8 月起约 1 亿行）实测「导入日 − 事件日」恒在 −1～+3 天；下界留 2 天，迟到批次照收。没有流式缓冲区，`_PARTITIONTIME` 为空的行 0 条。
-  - 已带的地方：`perf-traces` / `perf-screens` / `perf-network` / `perf-platform-frames` / `perf-startup-by-os` / `daily-perf-1d`（5 个子查询各一条），以及 `crash-daily.sh` 的 `perf_version_scan`。
+  - 已带的地方：`perf-windows` / `perf-traces` / `perf-screens` / `perf-network` / `perf-platform-frames` / `perf-startup-by-os` / `daily-perf-1d`（5 个子查询各一条），以及 `crash-daily.sh` 的 `perf_version_scan`。
   - 效果：dry-run 窗口查询每条 1.4–3.7 GiB → 0.14–0.37 GiB（约 −90%）；`perf_version_scan` 回看 30 天，0.6–0.75 → 0.35–0.39 GiB（约 −45%）。按 12-21 日报的 30 条算，性能合计 76.85 → 7.51 GiB。
 - **等价性**：取生产 12-21 08:30 日报的原参数（30 条），改前 SQL 用 `--maximum_bytes_billed=1` 只读服务端缓存、改后真跑，逐条比对。25 条逐字节一致；3 条样本数相同，只差 `APPROX_QUANTILES` 的个位数，同一条改后 SQL 不走缓存连跑两次也是 663 / 664；`perf_version_scan` 2 条排序后一致（SQL 没有 ORDER BY）。⚠️ 近似分位数与并列行序本来每次不同，比对时只能比样本数与行集合。
 - **没改的三处及理由**：
@@ -264,9 +264,9 @@ L2 拆两层，**数据不依赖模型**：
 
 - ⛔ **判据必须显式判 `null`，不得用真值性判断**：慢帧率 / 冻结率 / 接口错误率的 `0` 是合法且常见的取值，
   当成缺失就会把「今天确实取到了 0」渲染成故障。
-- ⛔ **只给日期不给数值**：五个性能格子没有一个能搬历史值——启动 P50/P95 格子是 3 天滚动窗、历史是单日；
+- ⛔ **只给日期不给数值**：五个性能格子没有一个能搬历史值——启动 P50/P95 格子是滚动窗、历史是单日；
   慢帧最差页与冻结是「最差页单页」、历史是「平台级聚合」；接口错误率格子是窗口 top10 端点、历史是全量。
-  把历史值放进标着「3d」的格子，正是「两套口径分离存储不可混比」禁的事。
+  把历史值放进标着滚动窗的格子，正是「两套口径分离存储不可混比」禁的事。
 - ⚠️ **「未取到」文案必须带日期**：不带日期时连续多轮失败会一直显示同一句话，看不出已经僵住。
 - ⚠️ L2 走同一套判据，但历史源是 **`perf-history.jsonl`**（性能侧 p50/p95），
   ⛔ 不是 `weekly-metrics.jsonl`（那是崩溃侧周度基准，没有性能字段），也不是 L1 的 `metrics-history.jsonl`（天级口径）。
@@ -294,7 +294,7 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 - **给人看的**次数与台数是另一套（2026-12-29，见下文「三个时间窗」）：全部版本、与 Firebase 同口径，⛔ 不参与判档。
 - 阈值 2 / 5 由生产 16 轮 L1 回测定（🚨 约 1–4 条/天），见 change design「Open Questions → 决定」。
 
-**慢帧 / 冻结判灯用平台整体值**（`perf-platform-frames.sql`，3d 完整日窗，与 `slow_pct_1d` 同算法）。
+**慢帧 / 冻结判灯用平台整体值**（`perf-platform-frames.sql`，`PERF_DAYS` 个完整日，与 `slow_pct_1d` 同算法）。
 最差页仍取、仍呈现，⛔ 不着色不判灯——单页长期超标会让灯天天红（Android Splash 87.8% vs 平台 43.6%）。
 ⚠️ 冻结值 ⛔ 不走 `pct()`：它格式化到 1 位小数，0.51 → 0.5 正好压在黄线上被判绿。
 
@@ -339,6 +339,23 @@ sessions 优先 REALTIME 活表，缺失才回退批量表并在卡片上显式�
 唯一合理的「不红」做法是**首轮只着色不告警**（表格照常红字，`ALERTS` 里不加 ANR），人工确认一轮
 后再启用——理由是运营（避免无人值守时被当成流水线故障排查），不是数据。等价做法是**挑有人在场的
 时段上线**，二选一即可。
+
+### 健康度的三个时间窗与判灯窗口（2026-12-30，change `crash-card-health-windows`）
+
+起因：维护者问「📈 健康度」是不是都是 7 天。当时同一栏混着崩溃 7 天、性能 3 天、设备数近 24 小时。只改日报，周报未动。
+
+- **判灯只看 7 天**：崩溃 `CRASH_DAYS`、性能 `PERF_DAYS`，健康度底色、摘要行、下钻、文档对照表同一个窗口。24 小时 / 30 天只在「全部指标」表里按同一套阈值上色，⛔ 不影响底色和告警。
+- **两个判断不跟着变，仍是 3 天**：版本退化进 🚨（`PERF_REGRESS_DAYS`，会 @ 人，7 天没回测过）、性能数据停更（`PERF_STALE_DAYS`，跟着变成 7 天就会晚报 4 天）。
+- 3 天改 7 天的影响：12-01～12-28 回测 168 次判断，164 次相同，4 次不同都在 Android（12-01 启动、12-23 与 12-24 慢帧、12-25 冻结）。
+- **取数**：性能的「最近完整日 / 3 天 / 30 天」由 `perf-windows.sql` 一条查询取回，放 `.perfw["1"|"3"|"30"]`；崩溃类 1 / 30 天放 `.crashw`。⛔ 判灯窗口那一列照抄 `.perf` / `.crash`，不重算——近似分位数每次可能差几毫秒，两个来源会对不上。
+- 性能没有真正的「近 24 小时」：表晚约 2 天、最后一天恒是残日。第一列用最近一个完整日，列名直接写日期。
+- 版本上线不满 7 天时，性能 30 天和 7 天是同一批数据（启动样本数相同），P95 沿用 7 天的，面板里写明两列相同。
+- **启动 P95 样本不足 20 不判灯**：`p95_judged` 是唯一出口，告警行、健康度、下钻都从它取，⛔ 不各自读 `perf.p95`。健康度写「只有 N 个启动样本，X ms 仅供参考」。
+- **只有一端停更**：窗口终点取两端较新的完整日，7 天窗口里停更端还剩几天旧数据。近 `PERF_STALE_DAYS` 个完整日一天都没有的（`perf_lagging`）不取数，按「停更」呈现；两端一起停更时照常给数，但不给蓝底。
+- **缺数分三种写**：停更 / 没有数据写状态，查到了但样本不够写「样本不足」，查询没成写「没取到」。
+- **最差页**：慢帧、冻结各取各的，从全部页面（样本 ≥ 20）里排。2026-12-30 前「冻结最差页」取的是慢帧最差那一页的冻结率（登记 F87）；⚠️ 周报 `bin/crash-weekly.sh` 的 `frozen` 还是老写法。
+- ⚠️ `bq query` 默认只回 100 行且不报错。要取全部页面必须设 `BQ_MAX_ROWS`。
+- 渲染：`health_data`（日报）判定并组 JSON，`core/window.sh` 的 `health_card_defs` 只摆放；卡片和群消息文字版同一份数据。
 
 ### 三个时间窗：次数和台数怎么和 Firebase 对上（2026-12-29，change `crash-card-firebase-windows`）
 
@@ -386,10 +403,12 @@ CardKit v2 的 `table` 组件字段只有 `rows` / `page_size` / `row_height` / 
 所以**斑马纹是文档独有能力**（DocxXML 的 `<td background-color>`），卡片对齐不了；卡片能与文档一致的只有文字颜色（同一套 `traffic_light()` 判定）。
 
 **2026-10-11 实发验证的其余组件**（change `crash-report-attention-tiers`）：
-- `column_set` 支持 `background_style` 色底（`red-50` / `orange-50` / `grey-50`，主题自适应枚举）——🚨 条目用它做色底块。
+- `column_set` 支持 `background_style` 色底（`red-50` / `orange-50` / `grey-50` / `blue-50`，主题自适应枚举）——🚨 条目和日报健康度用它做色底块。
 - `button`（`behaviors:[{type:"open_url"}]`）可用——🚨 条目的「堆栈」直达。
 - `collapsible_panel` 可用；⛔ **`{tag:"table"}` 不能放进折叠面板**（飞书拒发 `ErrCode 200621 ... not supported tag: table`）。
 - **markdown 块里的表格语法**（`| a | b |\n|---|---|`）渲染为表格、**链接可点**、可进折叠面板——面板内要「对齐成列 + 能点 id」就用它。
+  ⛔ **一张卡最多 5 张表，markdown 表格也算**，超了报 `ErrCode 11310 card table number over limit`、整张拒收（2026-12-30 实发：8 / 7 / 6 张都拒收，4 张一直能发）。
+  日报固定占 4 张（修复明细、问题盘点、观察、说明），健康度的明细因此用 `column_set` 分栏对齐，不用表格。计数函数 `card_tables`（`bin/lib/card.sh`），整跑日志会打出张数（登记 F88）。
   ⚠️ `im +messages-mget` 读回时 markdown 表格里的链接被压平成文本——读回看不到 ≠ 点不了，可点性只能在客户端点。
 - header `subtitle` / `text_tag_list` 可用；`chart` 横向条形 + `markLine` 被接受（深色模式下的参考线颜色未实测）。
 - **`chart` 一律给固定 `height`（px），⛔ 不用 `auto`**（2026-12-22）：官方图表组件文档写明 `auto` 按 `aspect_ratio` 算高，手机默认 1:1、电脑 16:9，所以手机上 3 根柱子的下钻图会撑满一个和卡片同宽的正方形。条形图按柱数算：柱数 × 32 + 72（3 根 168px，启动下钻上限 8 根 328px）；周报启动 P95 折线图 240px。给了 px 时 `aspect_ratio` 失效。读回在 `property.heightValue`（`{"type":"pixels","value":168}`）。夹具 `bin/test/fn-chart-height.sh`、`fn-week-card.sh` ⑤。

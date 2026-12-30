@@ -929,7 +929,7 @@ if [ "$ADOPT_OK" = "1" ]; then
       return 0
     fi
     traces="$(trap - ERR; bqq csv "$(q_render perf-traces.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
-    screens="$(trap - ERR; bqq csv "$(q_render perf-screens.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
+    screens="$(trap - ERR; bqq csv "$(q_render perf-screens.sql LIMIT=10 TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
     net="$(trap - ERR; bqq csv "$(q_render perf-network.sql TABLE="$tbl" LCD_START="$PERF_WIN_START" LCD_END="$PERF_LCD" VERSIONS="\"$ver\"")" | tail -n +2 || true)"
     # `|| true`：性能表停更时 traces 为空，grep 无匹配返回 1，pipefail 让赋值整体失败，
     # set -e 直接杀掉整跑（同源问题在 L1 是误报告警，见 crash-daily.sh collect_window）。

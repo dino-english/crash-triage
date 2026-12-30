@@ -8,7 +8,7 @@
 # ⛔ 任何一步失败都不中断跑批：条目原样返回（没有 .win），渲染侧写「没取到」。
 # ⚠️ 失败必须在命令替换**内部**接住：生产开着 errtrace，替换里最后一条命令失败会先触发 ERR trap（= 发假告警卡，F72）。
 
-# console_stats_fetch：$1=止点 epoch $2=窗口天数 $3=要查标记的条目 JSON（只传 🚨，每条一次调用）→ stdout 控制台数据 JSON，取不到输出 {}
+# console_stats_fetch：$1=止点 epoch $2=窗口天数（可给多个，逗号分隔，第一个是主窗口） $3=要查标记的条目 JSON（只传 🚨，每条一次调用）→ stdout 控制台数据 JSON，取不到输出 {}
 console_stats_fetch() {
   local out ids got='{}'
   out="$(mktemp)"
@@ -21,10 +21,10 @@ console_stats_fetch() {
   printf '%s' "$got"
 }
 
-# console_users_pct：$1=控制台数据 JSON $2=ios|android → 用户口径 crash-free（两位小数），没取到输出空串
+# console_users_pct：$1=控制台数据 JSON $2=ios|android $3=天数（可空=主窗口）→ 用户口径 crash-free（两位小数），没取到输出空串
 console_users_pct() {
   local v
-  v="$(printf '%s' "$1" | jq -r --arg p "$2" '.users[$p] // empty' 2>/dev/null || true)"
+  v="$(printf '%s' "$1" | jq -r --arg p "$2" --arg d "${3:-}" '(if $d == "" then .users[$p] else .users_win[$d][$p] end) // empty' 2>/dev/null || true)"
   if [ -n "$v" ]; then awk -v v="$v" 'BEGIN{printf "%.2f", v}'; fi
 }
 

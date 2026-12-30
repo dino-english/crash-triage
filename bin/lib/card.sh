@@ -77,6 +77,12 @@ card_req_bytes() { # $1=压缩后的卡片 JSON → 字节数
   printf '%s' "$1" | jq -Rs . | LC_ALL=C sed 's/[<>&]/&&&&&&/g' | wc -c | tr -d ' '
 }
 
+# 卡片里有几张表：table 组件和 markdown 表格语法都算。飞书一张卡最多 5 张，超了报 11310、整张拒收（F88，2026-12-30 实发：8 / 7 / 6 张都拒收）
+card_tables() { # $1=卡片 JSON
+  printf '%s' "$1" | jq '([.. | objects | select(.tag? == "table")] | length)
+    + ([.. | .content? // empty | strings | split("\n")[] | select(test("^\\|( *:?-+:? *\\|)+ *$"))] | length)'
+}
+
 # 组卡片时用：这张卡装得下吗。留 500 字节给投递时才填的文档链接和「没建成堆栈页」提示；
 # issue 链接投递时换成更短的堆栈页，所以按 Firebase 链接算只会偏大。
 card_fits() { # $1=卡片 JSON（可带缩进）

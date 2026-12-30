@@ -6,11 +6,11 @@ ROOT="${CRASH_REPORT_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 . "$ROOT/bin/lib/core/verdict.sh"
 . "$ROOT/bin/lib/core/tier.sh"
 
-SAMPLE_SESSION_MIN=213; PERF_P95_SAMPLE_MIN=20; PERF_REGRESS_PCT=20
+SAMPLE_SESSION_MIN=213; PERF_P95_SAMPLE_MIN=20; PERF_REGRESS_PCT=20 PERF_REGRESS_DAYS=3
 START_P95_YELLOW=1500; SLOW_FRAME_YELLOW=30; FROZEN_YELLOW=0.5; NET_ERR_YELLOW=0.5
 AND_COLS="1.8.2 1.8.1"; IOS_COLS=""
-M_182='{"adopt":{"sessions":"804"},"perf":{"start_samples":"1058","p95":"2022","slow_all":"47","frozen_all":"0.51","net_err":"0.6"}}'
-M_181='{"adopt":{"sessions":"30"},"perf":{"start_samples":"46","p95":"1853","slow_all":"30.1","frozen_all":"0.89","net_err":"0.4"}}'
+M_182='{"adopt":{"sessions":"804"},"perfw":{"3":{"start_samples":"1058","p95":"2022","slow_all":"47","frozen_all":"0.51","net_err":"0.6"}}}'
+M_181='{"adopt":{"sessions":"30"},"perfw":{"3":{"start_samples":"46","p95":"1853","slow_all":"30.1","frozen_all":"0.89","net_err":"0.4"}}}'
 # 假 mv_：与生产同签名（$1=plat $2=版本 $3=jq 路径），从上面两份 JSON 取值
 mv_() { local j; case "$2" in 1.8.2) j="$M_182";; 1.8.1) j="$M_181";; *) echo ""; return 0;; esac
   printf '%s' "$j" | jq -r --arg p "$3" 'getpath($p | split(".")) // "" | tostring'; }
@@ -25,14 +25,19 @@ h_assert_eq "0" "$(h_run _probe and Android 1.8.2 | jq 'length')" "⛔ 退场版
 h_assert_eq "" "$(h_run cmp_prev_ver_of and 1.8.2)" "可比的上一版为空（「对比上一版」那句也随之不出）"
 
 echo "── ② 正向：上一版样本足够时规则照常生效（门槛没把规则关掉）──"
-M_181='{"adopt":{"sessions":"900"},"perf":{"start_samples":"460","p95":"1853","slow_all":"30.1","frozen_all":"0.89","net_err":"0.4"}}'
+M_181='{"adopt":{"sessions":"900"},"perfw":{"3":{"start_samples":"460","p95":"1853","slow_all":"30.1","frozen_all":"0.89","net_err":"0.4"}}}'
 h_assert_eq "慢帧 接口错误率" "$(h_run _probe and Android 1.8.2 | jq -r '[.[].title | split(" ")[2]] | join(" ")')" \
   "两版都过门槛 → 慢帧（+56%）、接口错误率（+50%）判退化；P95 +9% 不到 20% 不判"
 h_assert_eq "1.8.1" "$(h_run cmp_prev_ver_of and 1.8.2)" "可比的上一版 = 1.8.1"
 
-echo "── ③ 边界：恰好 213 视为够 ──"
-M_181='{"adopt":{"sessions":"213"},"perf":{}}'
+echo "── ③ 只看 3 天的值：判灯窗口（7 天）的值再差也不进 🚨 ──"
+_K="$M_182"; M_182="$(printf '%s' "$M_182" | jq -c '.perf = .perfw["3"] | del(.perfw)')"
+h_assert_eq "0" "$(h_run _probe and Android 1.8.2 | jq 'length')" "没取到 3 天的值 → 不判，⛔ 不拿 7 天的顶替"
+M_182="$_K"
+
+echo "── ④ 边界：恰好 213 视为够 ──"
+M_181='{"adopt":{"sessions":"213"},"perfw":{}}'
 h_assert_eq "1.8.1" "$(h_run cmp_prev_ver_of and 1.8.2)" "门槛是「大于等于」"
-M_181='{"adopt":{"sessions":""},"perf":{}}'
+M_181='{"adopt":{"sessions":""},"perfw":{}}'
 h_assert_eq "" "$(h_run cmp_prev_ver_of and 1.8.2)" "会话数取不到 → 不比（宁可不报，不拿未知当够）"
 h_summary

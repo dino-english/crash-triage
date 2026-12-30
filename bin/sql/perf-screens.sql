@@ -1,5 +1,7 @@
 -- 页面渲染性能：慢帧率 / 冻结帧率 / 停留时长
 -- 样本量阈值 20 用于滤掉长尾页面（样本太少时比率不可信）
+-- ⚠️ 按慢帧率排序后截前 {{LIMIT}} 条：要找「冻结最差页」就不能只取前 10——2026-12-30 实测 Android 冻结最差的
+--    CustomTabMainActivity（5.79%）不在慢帧前 10 里。日报取全部再各排各的，周报仍取 10。
 SELECT
   REPLACE(event_name, '_st_', '')                                              AS screen,
   COUNT(*)                                                                     AS samples,
@@ -18,4 +20,4 @@ WHERE event_type = 'SCREEN_TRACE'
 GROUP BY screen
 HAVING samples >= 20
 ORDER BY slow_pct DESC
-LIMIT 10
+LIMIT {{LIMIT}}

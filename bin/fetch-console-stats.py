@@ -6,8 +6,9 @@
    两张表的用户标识不同源，关联 0 行。
 2. Firebase 给 issue 打的标记（关闭后重现、近 7 天首次出现等）：`issues/<id>` 的 `signals`。
 
-用法：fetch-console-stats.py --until <epoch 秒> --days <天数> --out <结果.json> [平台:issue id …]
+用法：fetch-console-stats.py --until <epoch 秒> --days <天数[,天数…]> --out <结果.json> [平台:issue id …]
 结果：{"users": {"ios": 99.95184, "android": 99.88}, "signals": {"<id>": [{"signal":…, "description":…}]}}
+      `users` 是第一个天数的值；给了多个天数时另有 "users_win": {"1": {"ios":…}, "7":…, "30":…}
 
 ⛔ 取不到的那一项**不写进结果**（不写 0、不写 null），渲染侧写「没取到」；有任何一项没取到就退出码 1，
    调用方只打日志、照常出报告。
@@ -55,7 +56,7 @@ def users_of(token, plat, until, days):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--until", type=int, required=True)
-    ap.add_argument("--days", type=int, required=True)
+    ap.add_argument("--days", type=lambda s: [int(x) for x in s.split(",")], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("ids", nargs="*")
     a = ap.parse_args()
@@ -70,16 +71,27 @@ def main():
     if not token:
         bad.append("取不到 Firebase 登录（gcloud auth print-access-token 失败）")
     else:
-        jobs = {("users", p): (users_of, (token, p, a.until, a.days)) for p in APPS}
+        jobs = {("users", p): (users_of, (token, p, a.until, a.days[0])) for p in APPS}
+        for d in a.days if len(a.days) > 1 else []:
+            out.setdefault("users_win", {})[str(d)] = {}
+            if d != a.days[0]:
+                jobs.update({("users_win", f"{d}:{p}"): (users_of, (token, p, a.until, d)) for p in APPS})
         for x in a.ids:
             plat, _, iid = x.partition(":")
             if plat in APPS and iid:
                 jobs[("signals", iid)] = (lambda *z: get(*z).get("signals") or [], (token, plat, f"/issues/{iid}"))
         with concurrent.futures.ThreadPoolExecutor(4) as ex:
-            futs = {k: ex.submit(fn, *args) for k, (fn, args) in jobs.items()}
-            for (kind, key), f in futs.items():
+            futs = {ex.submit(fn, *args): k for k, (fn, args) in jobs.items()}
+            for f in concurrent.futures.as_completed(futs):   # 谁先回来先写谁：一项卡住不能连累已取到的
+                kind, key = futs[f]
                 try:
-                    out[kind][key] = f.result()
+                    if kind == "users_win":
+                        d, _, p = key.partition(":")
+                        out[kind][d][p] = f.result()
+                    else:
+                        out[kind][key] = f.result()
+                    if kind == "users" and len(a.days) > 1:
+                        out["users_win"][str(a.days[0])][key] = out[kind][key]
                     save()   # 取到一项写一项：外层到时间会杀进程，已取到的不能跟着丢
                 except (RuntimeError, KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
                     bad.append(f"{kind} {key[:8]}：{type(e).__name__} {e}")

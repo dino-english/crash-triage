@@ -66,6 +66,7 @@ class H(http.server.BaseHTTPRequestHandler):
         with open(T / "req", "a") as f: f.write(self.path + " " + str(self.headers.get("Authorization")) + "\n")
         code, out = 200, {}
         if "/reports/appSummary" in self.path:
+            if ":ios:" in self.path and "start_time=2026-12-22" in self.path and (T / "ioshang").exists(): import time; time.sleep(30)
             if ":android:" in self.path and (T / "andfail").exists(): code = 403
             else: out = {"groups": [{"metrics": [{"totalUsersCount": "0" if (T / "nouser").exists() else "1000", "crashFreeUsersPercentage": 99.954 if ":ios:" in self.path else 99.885}]}]}
         elif self.path.endswith("/issues/" + "c" * 32): import time; time.sleep(30)
@@ -83,11 +84,25 @@ h_assert_eq "99.95 99.89" "$(h_run console_users_pct "$CON" ios) $(h_run console
 h_assert_eq "SIGNAL_EARLY" "$(printf '%s' "$CON" | jq -r --arg a "$A" '.signals[$a][0].signal')" "issue 的标记"
 h_assert_contains "$(grep appSummary "$T/req" | head -1)" "start_time=2026-12-22T00%3A30%3A00Z&filter.interval.end_time=2026-12-29T00%3A30%3A00Z&filter.issue.error_types=FATAL" "窗口 = 止点往前 7 天，只算 FATAL"
 
+# 健康度要三个窗口（change crash-card-health-windows）：一次取回，⛔ 每个窗口的起点各算各的；第一个是主窗口
+: > "$T/req"; CON="$(h_run console_stats_fetch 1798504200 7,1,30 '[]')"
+h_assert_eq "99.95 99.95 99.95 99.89" "$(h_run console_users_pct "$CON" ios) $(h_run console_users_pct "$CON" ios 1) $(h_run console_users_pct "$CON" ios 30) $(h_run console_users_pct "$CON" android 30)" "主窗口和另外两个窗口都取得到"
+h_assert_eq "2026-11-29 2026-12-22 2026-12-28" "$(grep -o 'start_time=[0-9-]*' "$T/req" | cut -d= -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')" "三个窗口的起点 = 止点往前 30 / 7 / 1 天"
+h_assert_eq "" "$(h_run console_users_pct '{"users":{"ios":99.9}}' ios 30)" "没有那个窗口：为空，⛔ 不拿主窗口的顶替"
+h_assert_eq '["signals","users"]' "$(h_run console_stats_fetch 1798504200 7 '[]' | jq -c keys)" "只要一个窗口时（周报）输出和原来一样"
+
 # 接口卡住、外层到时间杀进程：已经取到的用户口径要留下
 CONSOLE_STATS_WAITS=0 python3 "$ROOT/bin/fetch-console-stats.py" --until 1798504200 --days 7 --out "$T/part.json" "ios:$(printf 'c%.0s' $(seq 32))" 2>/dev/null & _cp=$!
 _n=0; until [ "$(jq '.users | length' "$T/part.json" 2>/dev/null || echo 0)" = 2 ]; do _n=$((_n+1)); [ $_n -gt 80 ] && break; sleep 0.1; done
 kill -9 $_cp 2>/dev/null; wait $_cp 2>/dev/null
 h_assert_eq "99.95 99.89" "$(h_run console_users_pct "$(cat "$T/part.json")" ios) $(h_run console_users_pct "$(cat "$T/part.json")" android)" "issue 接口卡住被杀：两端用户口径已落盘"
+# 排在最前面的一项卡住（iOS 7 天）：后面五项先回来的照样落盘，⛔ 不等它
+touch "$T/ioshang"; rm -f "$T/part.json"
+python3 "$ROOT/bin/fetch-console-stats.py" --until 1798504200 --days 7,1,30 --out "$T/part.json" 2>/dev/null & _cp=$!
+_n=0; until [ "$(jq '[.users_win[]? | length] | add // 0' "$T/part.json" 2>/dev/null || echo 0)" = 5 ]; do _n=$((_n+1)); [ $_n -gt 50 ] && break; sleep 0.1; done
+kill -9 $_cp 2>/dev/null; wait $_cp 2>/dev/null; rm -f "$T/ioshang"
+CON="$(cat "$T/part.json" 2>/dev/null || echo '{}')"
+h_assert_eq "|99.95|99.95|99.89|99.89" "$(h_run console_users_pct "$CON" ios)|$(h_run console_users_pct "$CON" ios 1)|$(h_run console_users_pct "$CON" ios 30)|$(h_run console_users_pct "$CON" android)|$(h_run console_users_pct "$CON" android 30)" "第一项卡住被杀：其余五项已落盘"
 
 touch "$T/andfail"
 CON="$(h_run console_stats_fetch 1798504200 7 "[{\"plat\":\"ios\",\"id\":\"$B\"}]" 2>"$T/err")"
@@ -105,15 +120,5 @@ bqq() { printf '%s' "$2" > "$T/cf.sql"; printf 'crash_events,sessions,devices,cr
 h_assert_eq "99.95	7" "$(h_run allver_crashfree T_C T_S 9)" "crash-free 与致命事件数"
 h_assert_contains "$(cat "$T/cf.sql")" "INTERVAL 9 DAY" "窗口天数由调用方传"
 h_assert_absent "$(cat "$T/cf.sql")" "display_version IN" "不按版本过滤"
-
-echo "── ⑤ 日报健康度：没有判定版本时，全版本两个数照给 ──"
-h_load "$ROOT/bin/crash-daily.sh" health_md
-IOS_ALERT_VER=""; AND_ALERT_VER=""; IOS_V1=""; AND_V1=""; IOS_CF_ALL=99.98; AND_CF_ALL=""; CONSOLE_JSON='{"users":{"ios":99.954}}'
-export IOS_ALERT_VER AND_ALERT_VER IOS_V1 AND_V1 IOS_CF_ALL AND_CF_ALL CONSOLE_JSON
-h_assert_eq "**iOS**
-**全版本 crash-free**
-用户　**99.95%**
-会话　99.98%" "$(h_run health_md ios iOS)" "有数就给"
-h_assert_eq "" "$(h_run health_md and Android)" "两个数都没有：整栏不出"
 
 h_summary "windows"
